@@ -1,20 +1,28 @@
-# IMS Mail – hovedprojekt
+# IMS Mail
 
-Dette kodeuddrag er samlet til censor. Det viser, hvordan IMS Mail modtager, fordeler og viser e-mails. Uddraget kan ikke bygges selvstændigt.
+This repository shows how IMS Mail receives, routes, and displays email across five projects. It contains selected source files and changes from a larger system and cannot be built on its own.
 
-## Læsevejledning
+## Follow a message
 
-Start i [Gateway](Nordigo.Gateway) ved modtagelsen af en Graph-notifikation. Følg behandlingen i [EmailRoutingService](Nordigo.Jobs.EmailRoutingService/Program.cs) og [Webservices](Nordigo.Webservices). [API](IMSv3.Api) og [Web](IMSv3.Web) viser, hvordan beskederne når frem til brugeren.
+1. [Gateway](Nordigo.Gateway) receives a Microsoft Graph notification.
+2. [EmailRoutingService](Nordigo.Jobs.EmailRoutingService/Program.cs) retrieves the message and applies routing rules.
+3. [Webservices](Nordigo.Webservices) handles delivery and stores message data.
+4. [IMSv3 API](IMSv3.Api) exposes conversations and delivery status.
+5. [IMSv3 Web](IMSv3.Web) displays the inbox and lets users reply.
 
-Nye filer ligger i deres oprindelige mappestruktur. I hvert af de fire projekter nedenfor viser `Ændringer.diff` kun ændringer i eksisterende filer. Linjer med `+` er tilføjet, og linjer med `-` er fjernet. `@@` angiver linjenumre. Sammenligningen tager udgangspunkt i det seneste fælles commit med basisgrenen.
+## Reading the changes
 
-| Projekt | Arbejdsgren | Basisgren og fælles commit | Nye filer | Filer i diff |
+New files retain their original paths. Each project in the table has a `Changes.diff` file for changes to existing files. Lines starting with `+` show additions, and lines starting with `-` show removals. Each `@@` header gives the original and updated line ranges.
+
+The comparison starts at the most recent commit shared by the feature branch and its base branch.
+
+| Project | Feature branch | Base branch and shared commit | New files | Files in diff |
 | --- | --- | --- | ---: | ---: |
 | Nordigo.Gateway | feature/EmailRoutingWebhook | test (`1d502d287`) | 4 | 2 |
 | Nordigo.Webservices | feature/IMS-Mail | main (`36ac35859`) | 13 | 12 |
 | IMSv3.Api | feature/IMS-Mail | develop (`dda5689f0`) | 32 | 36 |
 | IMSv3.Web | feature/IMS-Mail | develop (`e901f05bf`) | 42 | 50 |
 
-Web-uddraget inkluderer også lokale ændringer i `ImsMail.razor` og `ImsMail.razor.scss`.
+The Web snapshot also includes local edits to `ImsMail.razor` and `ImsMail.razor.scss`.
 
-EmailRoutingService er medtaget i sin helhed uden byggeoutput. Loginoplysninger og udvalgte miljøværdier er maskeret i kopien.
+The complete EmailRoutingService source is included without build output. Credentials and selected environment settings have been redacted.

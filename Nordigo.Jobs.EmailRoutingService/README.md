@@ -1,5 +1,7 @@
 # Nordigo.Jobs.EmailRoutingService
 
+For the full message flow across all five projects, see the [IMS Mail overview](../README.md).
+
 This scheduled job keeps Microsoft Graph inbox subscriptions active and routes messages through WebServices. Gateway receives notifications. The job fetches the messages and asks WebServices to send mail by SMTP.
 
 | What happened? | Start here |
