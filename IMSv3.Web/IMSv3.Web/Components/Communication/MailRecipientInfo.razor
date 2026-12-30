@@ -1,0 +1,48 @@
+@using IMSv3.Web.Components.Common
+@using IMSv3.Web.Languages
+@using IMSv3.Web.Models.Constants
+@inherits NordigoBaseComponent
+
+<span class="recipient-info @(RowContent is null ? string.Empty : "recipient-row")" onmouseleave="this.lastElementChild.hidePopover()">
+    @if (RowContent is not null)
+    {
+        @RowContent
+    }
+    else
+    {
+        <button type="button" class="recipient-name" aria-label="@DisplayName" popovertarget="@_cardId" popovertargetaction="show"
+                onmouseenter="ndgRecipientInfo.openOnHover(this)" @onclick:stopPropagation>
+            @if (ChildContent is not null)
+            {
+                @ChildContent
+            }
+            else
+            {
+                @DisplayName
+            }
+        </button>
+    }
+    <span id="@_cardId" class="recipient-card" popover="auto" role="group" aria-label="@RecipientName" @onclick:stopPropagation>
+        <span class="recipient-fields">
+            <strong>@Translations.Common_Name</strong><span>@RecipientName</span>
+            <strong>@Translations.Common_Email</strong><span>@EmailLabel</span>
+            <strong>@Translations.Common_Type</strong><span>@TypeLabel</span>
+        </span>
+        @if (RecipientId > 0 && SendFeature is string feature)
+        {
+            <FeatureComponent Feature="@feature">
+                <button type="button" class="btn btn-sm btn-primary" popovertarget="@_cardId" popovertargetaction="hide" @onclick="NewEmailAsync">
+                    <i class="fa-solid fa-envelope" aria-hidden="true"></i> @Translations.ImsMail_SendNewMail
+                </button>
+            </FeatureComponent>
+        }
+        @if (RecipientType == MailConstants.CUSTOMER && RecipientId > 0)
+        {
+            <FeatureComponent Feature="@UiFeatureIds.IMS_MAIL_OPEN_CUSTOMER">
+                <button type="button" class="btn btn-sm btn-outline-secondary" popovertarget="@_cardId" popovertargetaction="hide" @onclick="OpenCustomerAsync">
+                    <i class="fa-solid fa-user" aria-hidden="true"></i> @Translations.ImsMail_OpenCustomer
+                </button>
+            </FeatureComponent>
+        }
+    </span>
+</span>

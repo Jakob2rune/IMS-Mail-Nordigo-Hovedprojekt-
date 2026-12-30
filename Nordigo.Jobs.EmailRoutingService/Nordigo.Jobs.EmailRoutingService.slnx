@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="../../../../GlobalConfigurationManager/Nordigo.GlobalConfigurationManager/Nordigo.GlobalConfigurationManager.csproj" />
+  <Project Path="../../Nordigo.Jobs.SharedKernel/Nordigo.Jobs.SharedKernel.csproj" />
+  <Project Path="Nordigo.Jobs.EmailRoutingService.csproj" />
+</Solution>

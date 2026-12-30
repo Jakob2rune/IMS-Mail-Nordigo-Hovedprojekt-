@@ -1,0 +1,15 @@
+@using IMSv3.Web.Languages
+
+<div @ref="_divider"
+     class="mail-pane-divider"
+     role="separator"
+     tabindex="0"
+     aria-orientation="vertical"
+     aria-label="@Translations.Tab_ResizeSplitView"
+     title="@Translations.Tab_ResizeSplitView"
+     aria-valuemin="20"
+     aria-valuemax="80"
+     aria-valuenow="@SplitPercentage"
+     @onkeydown:stopPropagation="true">
+    <span aria-hidden="true"></span>
+</div>

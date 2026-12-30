@@ -1,0 +1,142 @@
+@using IMSv3.Web.Components.Common
+@using IMSv3.Web.Languages
+@using IMSv3.Web.Models.ViewModels.Communication
+@using IMSv3.Web.Models.ViewModels
+
+@if (Draft.HasMissingReplyRecipient)
+{
+    <p role="alert">@Translations.ImsMail_ReplyRecipientUnavailable</p>
+}
+@if (Draft.UnresolvedRecipients.Count > 0)
+{
+    <p role="alert">@Translations.ImsMail_ReviewRecipients</p>
+    @foreach (string address in Draft.UnresolvedRecipients.ToList())
+    {
+        <div class="message-compose-window__field">
+            <span>@address</span>
+            <button
+                type="button"
+                class="btn btn-sm btn-outline-secondary"
+                disabled="@IsReadOnly"
+                @onclick="() => OmitRecipientAsync(address)">@Translations.Common_Remove</button>
+        </div>
+    }
+}
+@foreach (string field in Fields)
+{
+    @if (IsLockedReplyField(field))
+    {
+        <div class="message-compose-window__field" role="group" aria-label="@FieldLabel(field)">
+            <span class="message-compose-window__field-label">@FieldLabel(field)</span>
+            <div class="message-compose-window__recipient-input">
+                @foreach (MailRecipientModel recipient in Draft.ToRecipients)
+                {
+                    <span class="message-compose-window__chip"><MailRecipientInfo DisplayName="@recipient.DisplayName" Address="@recipient.Address" RecipientType="@recipient.RecipientType" RecipientId="@recipient.RecipientId" /></span>
+                }
+                @foreach (string address in Draft.UnresolvedReplyRecipients)
+                {
+                    <span class="message-compose-window__chip">@address</span>
+                }
+            </div>
+        </div>
+        continue;
+    }
+    <div class="message-compose-window__field" @onfocusin="KeepDropdownOpen" @onfocusout="CloseDropdownAfterFocusAsync">
+        <label for="@InputId(field)">@FieldLabel(field)</label>
+        <div class="message-compose-window__recipient-input">
+            @foreach (MailRecipientModel recipient in Recipients(field))
+            {
+                <span class="message-compose-window__chip">
+                    <MailRecipientInfo DisplayName="@recipient.DisplayName" Address="@recipient.Address" RecipientType="@recipient.RecipientType" RecipientId="@recipient.RecipientId" />
+                    @if (!IsReadOnly)
+                    {
+                        <button
+                            type="button"
+                            title="@Translations.Common_Remove"
+                            @onclick="() => RemoveAsync(field, recipient)">
+                            <i
+                                class="fa-solid fa-xmark"
+                                aria-hidden="true"></i>
+                        </button>
+                    }
+                </span>
+            }
+            <div class="message-compose-window__recipient-entry mail-recipient__entry">
+                <input
+                    id="@InputId(field)"
+                    type="text"
+                    autocomplete="off"
+                    placeholder="@Translations.Common_Search"
+                    disabled="@IsReadOnly"
+                    value="@SearchValue(field)"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded="@(_activeField == field)"
+                    aria-controls="@DropdownId(field)"
+                    aria-activedescendant="@ActiveOptionId"
+                    @onfocus="() => SearchAsync(field, SearchValue(field))"
+                    @onclick="() => SearchAsync(field, SearchValue(field))"
+                    @oninput="args => SearchAsync(field, args.Value?.ToString() ?? string.Empty)"
+                    @onkeydown="args => HandleKeyAsync(field, args)" />
+                @if (_activeField == field && !IsReadOnly)
+                {
+                    <div id="@DropdownId(field)" class="mail-recipient__dropdown" role="listbox" aria-label="@FieldLabel(field)">
+                        @if (_allowedTypes.Count == 0)
+                        {
+                            <p class="mail-recipient__status">@Translations.ImsMail_Unavailable</p>
+                        }
+                        @foreach (string type in _allowedTypes)
+                        {
+                            <div role="group" aria-labelledby="@GroupId(field, type)">
+                                <div id="@GroupId(field, type)" class="mail-recipient__heading">@TypeLabel(type)</div>
+                                @if (_loading || _loadingTypes.Contains(type))
+                                {
+                                    <p class="mail-recipient__status" role="status">@Translations.Common_Loading</p>
+                                }
+                                else if (_errors.Contains(type))
+                                {
+                                    <p class="mail-recipient__status" role="alert">@Translations.ImsMail_Unavailable</p>
+                                    <button
+                                        type="button"
+                                        class="mail-recipient__option" @onmousedown:preventDefault
+                                        @onclick="() => LoadPageAsync(type, 1)">@Translations.Common_Retry</button>
+                                }
+                                else if (_results.TryGetValue(type, out PaginationModel<MailRecipientModel> page))
+                                {
+                                    @foreach (MailRecipientModel recipient in Suggestions(type))
+                                    {
+                                        <button
+                                            id="@OptionId(recipient)"
+                                            type="button"
+                                            class="mail-recipient__option @OptionClass(recipient)"
+                                            role="option"
+                                            aria-selected="@IsHighlighted(recipient)"
+                                            title="@recipient.Address" @onmousedown:preventDefault
+                                            @onclick="() => AddAsync(field, recipient)">@recipient.DisplayName</button>
+                                    }
+                                    @if (!Suggestions(type).Any())
+                                    {
+                                        <p class="mail-recipient__status">@Translations.UserActivity_UserSearchNoResults</p>
+                                    }
+                                    @if (page.TotalPages > 1)
+                                    {
+                                        <div class="mail-recipient__pagination">
+                                            <PaginationComponent
+                                                CurrentPage="page.CurrentPage"
+                                                PageSize="page.PageSize"
+                                                TotalPages="page.TotalPages"
+                                                HasPreviousPage="page.HasPreviousPage"
+                                                HasNextPage="page.HasNextPage"
+                                                OnPageChanged="value => LoadPageAsync(type, value)"
+                                                OnPageSizeChanged="value => ChangePageSizeAsync(type, value)" />
+                                        </div>
+                                    }
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}

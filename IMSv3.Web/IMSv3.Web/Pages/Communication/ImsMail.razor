@@ -1,0 +1,501 @@
+@using IMSv3.Web.Components.Common
+@using IMSv3.Web.Components.Communication
+@using IMSv3.Web.Languages
+@using IMSv3.Web.Models.Constants
+@using IMSv3.Web.Models.ViewModels.Communication
+@inherits NordigoBaseComponent
+
+@{
+    RenderFragment Participants(MailMessageModel message, string role, string fallback) => @<text>
+        @if (message.Participants.Any(person => person.Role == role))
+        {
+            @foreach (MailParticipantModel person in message.Participants.Where(person => person.Role == role))
+            {
+                string name = ParticipantName(person);
+                @if (name.Length > 0)
+                {
+                    <span class="ims-mail__person"><MailRecipientInfo DisplayName="@name" FullName="@person.Name" Address="@person.Address" RecipientType="@person.RecipientType" RecipientId="@person.RecipientId" /></span>
+                }
+            }
+        }
+        else
+        {
+            @VisibleNames(fallback)
+        }
+    </text>;
+    RenderFragment folderList = @<section class="ims-mail__list" aria-label="@FolderLabel(_folder)" aria-busy="@_loading">
+        <header class="ims-mail__list-header">
+            @if (InboxRequested.HasDelegate)
+            {
+                <div class="d-flex gap-2 align-items-center text-primary">
+                    <NdgIcon Icon="fa-solid fa-inbox" CssClass="ndg-box-title-icon" FixedWidth="true" />
+                    <h5 class="mb-0 fs-6">
+                        <button type="button" class="border-0 bg-transparent p-0 text-start text-reset text-decoration-underline fw-bold" @onclick="() => InboxRequested.InvokeAsync(null)">@Translations.ImsMail_Inbox</button>
+                    </h5>
+                </div>
+            }
+            else
+            {
+                <h2>
+                    <i class="@FolderIcon(_folder)" aria-hidden="true"></i>
+                    <span>@FolderLabel(_folder)</span>
+                </h2>
+            }
+            @if (HasConversationList)
+            {
+                @if (_folder != MailFolder.Inbox)
+                {
+                    <span class="ims-mail__count">@_mailbox.TotalItems</span>
+                }
+                else if (_inboxUnreadCount.HasValue)
+                {
+                    <span class="ims-mail__unread-count" title="@Translations.ImsMail_UnreadMessage">@_inboxUnreadCount</span>
+                }
+                <button
+                    type="button"
+                    class="ims-mail__refresh"
+                    disabled="@(_loading || _threadLoading)"
+                    title="@Translations.Common_Refresh"
+                    @onclick="RefreshAsync">
+                    <i
+                        class="fa-solid fa-rotate"
+                        aria-hidden="true"></i>
+                    <span
+                        class="visually-hidden">@Translations.Common_Refresh</span>
+                </button>
+            }
+        </header>
+        <div class="ims-mail__rows">
+            @if (!HasConversationList)
+            {
+                <div
+                    class="ims-mail__empty"
+                    role="status">
+                    <i
+                        class="@FolderIcon(_folder)"
+                        aria-hidden="true"></i>
+                    <p>@Translations.ImsMail_Unavailable</p>
+                </div>
+            }
+            else if (_loading)
+            {
+                <div
+                    class="ims-mail__empty"
+                    role="status">
+                    <i
+                        class="fa-solid fa-circle-notch fa-spin"
+                        aria-hidden="true"></i>
+                    <p>@Translations.Common_Loading</p>
+                </div>
+            }
+            else if (_listError is not null)
+            {
+                <div
+                    class="ims-mail__empty"
+                    role="alert">
+                    <i
+                        class="fa-regular fa-envelope"
+                        aria-hidden="true"></i>
+                    <p>@_listError</p>
+                    <button
+                        type="button"
+                        class="btn btn-outline-secondary"
+                        @onclick="() => LoadMailboxAsync()">@Translations.Common_Retry</button>
+                </div>
+            }
+            else if (_mailbox.Items.Count == 0)
+            {
+                <div class="ims-mail__empty">
+                    <i class="@FolderIcon(_folder)" aria-hidden="true"></i>
+                    <p>@Translations.ImsMail_Empty</p>
+                </div>
+            }
+            else
+            {
+                @foreach (MailConversationSummaryModel item in _mailbox.Items)
+                {
+                    MailParticipantModel? participant = item.DisplayParticipant;
+                    string primaryName = RowName(item);
+                    <div class="ims-mail__row @ActiveClass(item)" @key="item.ConversationId"
+                         @oncontextmenu="args => ShowMenuAsync(item, args)" @oncontextmenu:preventDefault="@(!InboxRequested.HasDelegate)"
+                         ondragstart="event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('application/x-imsv3-mail-conversation', 'move')">
+                        <MailRecipientInfo DisplayName="@primaryName" FullName="@participant?.Name" Address="@participant?.Address"
+                                           RecipientType="@participant?.RecipientType" RecipientId="@participant?.RecipientId">
+                            <RowContent>
+                                <button type="button" class="ims-mail__open" draggable="@CanDragConversation.ToString().ToLowerInvariant()"
+                                        @ondragstart="() => _draggedConversationId = item.ConversationId" @ondragend="EndDrag" aria-current="@ActiveAria(item)" @onclick="() => OpenItemAsync(item)">
+                                    <span class="ims-mail__avatar" aria-hidden="true"
+                                          onmouseenter="ndgRecipientInfo.openOnHover(this)">@ParticipantInitials(primaryName)</span>
+                                    <span class="ims-mail__row-content">
+                                        <strong
+                                            class="ims-mail__participant"
+                                            onmouseenter="ndgRecipientInfo.openOnHover(this)">@primaryName</strong>
+                                        @if (_folder == MailFolder.Sent && item.DeliveryStatus is not null)
+                                        {
+                                            <span class="ims-mail__status">@(Translations.Common_Status): @DeliveryLabel(item.DeliveryStatus)</span>
+                                        }
+                                        <span class="@SubjectClass(item)" title="@DisplaySubject(item.Subject)">
+                                            @if (item.HasUnreadMessages)
+                                            {
+                                                <span class="ims-mail__unread-dot" aria-hidden="true"></span>
+                                                <span class="visually-hidden">@Translations.ImsMail_UnreadMessage</span>
+                                            }
+                                            @DisplaySubject(item.Subject)
+                                        </span>
+                                        <span class="ims-mail__preview">@item.Preview</span>
+                                        <time
+                                            class="ims-mail__timestamp"
+                                            datetime="@item.LastActivityAt.ToString("O")"
+                                            title="@item.LastActivityAt.ToLocalTime().ToString("f")">@item.LastActivityAt.ToLocalTime().ToString("g")</time>
+                                    </span>
+                                </button>
+                            </RowContent>
+                        </MailRecipientInfo>
+                        @if (_folder == MailFolder.Inbox)
+                        {
+                            @if ((_threadLoading && _activeItem?.ConversationId == item.ConversationId) || _updatingReadStates.Contains((item.ConversationId, null)))
+                            {
+                                <span class="align-self-start px-2 py-1" role="status">
+                                    <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                                    <span class="visually-hidden">@Translations.Common_Loading</span>
+                                </span>
+                            }
+                            else if (!item.HasUnreadMessages)
+                            {
+                                <FeatureComponent Feature="@UiFeatureIds.IMS_MAIL_MARK_UNREAD">
+                                    <button type="button" class="btn btn-sm align-self-start ims-mail__mark-unread" title="@Translations.ImsMail_Unread" aria-label="@Translations.ImsMail_Unread"
+                                            @onclick="() => SetReadStateAsync(item.ConversationId, null, true)">
+                                        <i class="fa-solid fa-envelope" aria-hidden="true"></i>
+                                    </button>
+                                </FeatureComponent>
+                            }
+                        }
+                    </div>
+                }
+            }
+        </div>
+        @if (HasConversationList)
+        {
+            <footer class="ims-mail__pagination">
+                <PaginationComponent
+                    CurrentPage="_mailbox.CurrentPage"
+                    PageSize="_mailbox.PageSize"
+                    TotalPages="_mailbox.TotalPages"
+                    HasPreviousPage="_mailbox.HasPreviousPage"
+                    HasNextPage="_mailbox.HasNextPage"
+                    OnPageChanged="ChangePageAsync"
+                    OnPageSizeChanged="ChangePageSizeAsync" />
+            </footer>
+        }
+    </section>;
+}
+
+<FeatureComponent Feature="@UiFeatureIds.IMS_MAIL_NAVIGATION">
+    @if (_allowed && InboxRequested.HasDelegate)
+    {
+        <div class="ims-mail-dashboard">@folderList</div>
+    }
+    else if (_allowed)
+    {
+        @if (_menuPosition is not null)
+        {
+            <RightClickMenu TValue="Func<Task>" Visible="true" X="_menuPosition.ClientX" Y="_menuPosition.ClientY"
+                            Items="_menuItems" OnItemSelected="action => action()" OnClose="CloseMenu" />
+        }
+        <section class="ims-mail @ReadingClass" aria-label="@Translations.ImsMail_Title">
+            <header class="ims-mail__toolbar">
+                <div class="ims-mail__title">
+                    <span class="ims-mail__brand">
+                        <i class="fa-regular fa-envelope" aria-hidden="true"></i>
+                    </span>
+                    <h1>@Translations.ImsMail_Title</h1>
+                </div>
+                <FeatureComponent Feature="@UiFeatureIds.IMS_MAIL_CREATE">
+                    <button
+                        type="button"
+                        class="btn btn-primary ims-mail__compose"
+                        aria-keyshortcuts="Control+Alt+Shift+N"
+                        @onclick="NewEmailAsync">
+                        <i
+                            class="fa-solid fa-pen-to-square"
+                            aria-hidden="true"></i> @Translations.ImsMail_NewMessage</button>
+                </FeatureComponent>
+                <div class="ims-mail__search">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input type="search" placeholder="@Translations.Common_Search" aria-label="@Translations.Common_Search" value="@_search" @oninput="SearchAsync" />
+                </div>
+                <div class="ims-mail__toolbar-actions">
+                    <FeatureComponent Feature="@UiFeatureIds.IMS_MAIL_HELP">
+                        <button type="button" class="btn btn-outline-secondary" title="@Translations.Common_ContactUs" @onclick="OpenHelp">
+                            @Translations.ImsMail_Help
+                        </button>
+                    </FeatureComponent>
+                    <FeatureComponent Feature="@UiFeatureIds.IMS_MAIL_EMAIL_SETTINGS">
+                        <button type="button" class="btn btn-outline-secondary" aria-haspopup="dialog" title="@Translations.ImsMail_EmailSettings" aria-label="@Translations.ImsMail_EmailSettings" @onclick="() => _showEmailSettings = true">
+                            <i class="fa-solid fa-gear" aria-hidden="true"></i>
+                        </button>
+                        @if (_showEmailSettings)
+                        {
+                            <IMSv3.Web.Components.Customer.UserCommunicationSettingsComponent OnClose="() => _showEmailSettings = false" />
+                        }
+                    </FeatureComponent>
+                </div>
+            </header>
+            <div class="ims-mail__workspace">
+                <nav class="ims-mail__folders" aria-label="@Translations.ImsMail_Title">
+                    @foreach (MailFolder folder in Enum.GetValues<MailFolder>())
+                    {
+                        <FeatureComponent Feature="@FolderFeature(folder)">
+                            <button
+                                type="button"
+                                class="ims-mail__folder @FolderClass(folder)"
+                                data-drag-over="@(_hoveredFolder == folder ? "true" : null)"
+                                aria-current="@FolderAria(folder)"
+                                @ondragover:preventDefault="CanDrop(folder)"
+                                @ondragenter="() => { if (CanDrop(folder)) _hoveredFolder = folder; }"
+                                @ondragleave="() => { if (_hoveredFolder == folder) _hoveredFolder = null; }"
+                                @ondrop="() => DropConversationAsync(folder)"
+                                @onclick="() => ChangeFolderAsync(folder)">
+                                <i class="@FolderIcon(folder) pe-none" aria-hidden="true"></i>
+                                <span class="pe-none">@FolderLabel(folder)</span>
+                            </button>
+                        </FeatureComponent>
+                    }
+                </nav>
+                <div class="ims-mail__panes">
+                    @folderList
+                    <MailPaneDivider />
+                    <section class="ims-mail__detail" aria-busy="@_threadLoading">
+                        @if (EmbeddedSession is MessageComposeSession composition)
+                        {
+                            <MessageComposerComponent @key="composition.Id" Session="composition" />
+                        }
+                        else
+                        {
+                            <button
+                                type="button"
+                                class="btn btn-sm btn-link ims-mail__back"
+                                @onclick="BackToList">
+                                <i
+                                    class="fa-solid fa-arrow-left"
+                                    aria-hidden="true"></i> @Translations.ImsMail_Back</button>
+                            @if (_threadLoading)
+                            {
+                                <div
+                                    class="ims-mail__empty"
+                                    role="status">
+                                    <i
+                                        class="fa-solid fa-circle-notch fa-spin"
+                                        aria-hidden="true"></i>
+                                    <p>@Translations.Common_Loading</p>
+                                </div>
+                            }
+                            else if (_detailError is not null)
+                            {
+                                <div
+                                    class="ims-mail__empty"
+                                    role="alert">
+                                    <i
+                                        class="fa-regular fa-envelope"
+                                        aria-hidden="true"></i>
+                                    <p>@_detailError</p>
+                                    <button
+                                        type="button"
+                                        class="btn btn-outline-secondary"
+                                        @onclick="LoadThreadAsync">@Translations.Common_Retry</button>
+                                </div>
+                            }
+                            else if (_conversation is not null)
+                            {
+                                <header class="ims-mail__thread-header">
+                                    <h2>@DisplaySubject(_conversation.Subject)</h2>
+                                    <p>
+                                        <i class="fa-solid fa-users" aria-hidden="true"></i>
+                                        <span>@VisibleNames(_activeItem?.Participants)</span>
+                                    </p>
+                                    <div class="ims-mail__folder-actions d-flex align-items-start gap-2">
+                                        @if (_conversation.Messages.Items.Count > 1)
+                                        {
+                                            <button type="button" class="btn btn-sm btn-primary ims-mail__folder-action"
+                                                    title="@ToggleAllLabel" aria-label="@ToggleAllLabel" aria-expanded="@AllMessagesExpanded"
+                                                    @onclick="ToggleAllMessagesAsync">
+                                                <i class="@ToggleAllIcon" aria-hidden="true"></i>
+                                                @ToggleAllLabel
+                                            </button>
+                                        }
+                                        <FeatureComponent Feature="@UiFeatureIds.IMS_MAIL_MOVE_FOLDER">
+                                            <details class="position-relative" @key="_conversation.ConversationId" onmouseleave="this.open = false" onfocusout="if (!this.contains(event.relatedTarget)) this.open = false" onkeydown="if (event.key === 'Escape') { this.open = false; this.querySelector('summary').focus(); }">
+                                                <summary class="btn btn-sm btn-primary ims-mail__folder-action"
+                                                         title="@Translations.ImsMail_MoveTo" aria-label="@Translations.ImsMail_MoveTo">
+                                                    <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
+                                                    @Translations.ImsMail_MoveTo
+                                                </summary>
+                                                <div class="dropdown-menu show top-100 end-0">
+                                                    @foreach (MailFolder destination in MoveFolders)
+                                                    {
+                                                        @if (destination != _folder)
+                                                        {
+                                                            <button type="button" class="dropdown-item" disabled="@_moving"
+                                                                    @onclick="() => MoveConversationAsync(_conversation.ConversationId, destination)">@FolderLabel(destination)</button>
+                                                        }
+                                                    }
+                                                </div>
+                                            </details>
+                                        </FeatureComponent>
+                                        @if (CanRestoreFolder)
+                                        {
+                                            <FeatureComponent Feature="@UiFeatureIds.IMS_MAIL_RESTORE_FOLDER">
+                                                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_moving"
+                                                        @onclick="() => MoveConversationAsync(_conversation.ConversationId, null)">@Translations.Common_Restore</button>
+                                            </FeatureComponent>
+                                        }
+                                    </div>
+                                </header>
+                                <div class="ims-mail__history" data-after-reply="@_scrollToReply" @key="_conversation.ConversationId">
+                                    <div class="ims-mail__messages">
+                                        @foreach (MailMessageModel message in Messages)
+                                        {
+                                            string sender = MessageNames(message, MailConstants.SENDER, message.SenderName);
+                                            MailParticipantModel? senderInfo = message.Participants.FirstOrDefault(person => person.Role == MailConstants.SENDER);
+                                            string cc = MessageNames(message, MailConstants.CC, message.CcNames);
+                                            string toggleLabel = Translations.Table_HierarchyExpand;
+                                            if (_expandedMessages.Contains(message.MessageKey))
+                                                toggleLabel = Translations.Table_HierarchyCollapse;
+                                            <article class="ims-mail__message" @key="message.MessageKey">
+                                                <header class="ims-mail__card-header">
+                                                    @if (message.DeliveryStatus is not null)
+                                                    {
+                                                        <span class="ims-mail__status">@(Translations.Common_Status): @DeliveryLabel(message.DeliveryStatus)</span>
+                                                    }
+                                                    <div class="ims-mail__message-header">
+                                                        <MailRecipientInfo DisplayName="@sender" FullName="@senderInfo?.Name" Address="@senderInfo?.Address"
+                                                                           RecipientType="@senderInfo?.RecipientType" RecipientId="@senderInfo?.RecipientId">
+                                                            <span class="ims-mail__avatar ims-mail__avatar--large" aria-hidden="true">@ParticipantInitials(sender)</span>
+                                                        </MailRecipientInfo>
+                                                        <div class="ims-mail__message-heading">
+                                                            <strong class="ims-mail__sender">@Participants(message, MailConstants.SENDER, message.SenderName)</strong>
+                                                            <button type="button" class="ims-mail__subject-toggle text-start" aria-expanded="@_expandedMessages.Contains(message.MessageKey).ToString().ToLowerInvariant()" @onclick="() => ToggleMessageAsync(message)">
+                                                                @_reactions.GetValueOrDefault(message.MessageKey) @DisplaySubject(message.Subject)
+                                                            </button>
+                                                            <span class="ims-mail__recipients">
+                                                                <span>@Translations.EmailComposer_To:</span> @Participants(message, MailConstants.TO, message.ToNames)
+                                                            </span>
+                                                            @if (!string.IsNullOrWhiteSpace(cc))
+                                                            {
+                                                                <span class="ims-mail__recipients">
+                                                                    <span>@Translations.EmailComposer_Cc:</span> @Participants(message, MailConstants.CC, message.CcNames)
+                                                                </span>
+                                                            }
+                                                        </div>
+                                                    </div>
+                                                    <div class="ims-mail__message-actions">
+                                                        <FeatureComponent Feature="@UiFeatureIds.IMS_MAIL_REACTION">
+                                                            <span class="ims-mail__reaction-picker" @onmouseenter="() => _reactionPicker = message.MessageKey" @onmouseleave="() => _reactionPicker = null">
+                                                                <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="@Translations.ImsMail_Reaction"
+                                                                        aria-expanded="@(_reactionPicker == message.MessageKey)" @onclick="() => _reactionPicker = message.MessageKey">
+                                                                    <i class="fa-regular fa-face-smile" aria-hidden="true"></i>
+                                                                </button>
+                                                                @if (_reactionPicker == message.MessageKey)
+                                                                {
+                                                                    <span class="ims-mail__reaction-options" role="group" aria-label="@Translations.ImsMail_Reaction">
+                                                                        @foreach (string reaction in Reactions)
+                                                                        {
+                                                                            <button type="button" class="btn btn-sm" aria-pressed="@((_reactions.GetValueOrDefault(message.MessageKey) == reaction).ToString().ToLowerInvariant())" @onclick="() => SetReactionAsync(message.MessageKey, reaction)">@reaction</button>
+                                                                        }
+                                                                    </span>
+                                                                }
+                                                            </span>
+                                                        </FeatureComponent>
+                                                        @if (_folder == MailFolder.Inbox && _historyPage == 1 && message == LatestMessage && message.CanMarkUnread && !message.IsUnread)
+                                                        {
+                                                            <FeatureComponent Feature="@UiFeatureIds.IMS_MAIL_MARK_UNREAD">
+                                                                @if (_updatingReadStates.Contains((_conversation.ConversationId, message.Id)))
+                                                                {
+                                                                    <span class="btn-sm" role="status">
+                                                                        <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                                                                        <span class="visually-hidden">@Translations.Common_Loading</span>
+                                                                    </span>
+                                                                }
+                                                                else
+                                                                {
+                                                                    <button type="button" class="btn btn-sm btn-outline-secondary" title="@Translations.ImsMail_Unread" aria-label="@Translations.ImsMail_Unread"
+                                                                            @onclick="() => SetReadStateAsync(message, isUnread: true)"><i class="fa-solid fa-envelope" aria-hidden="true"></i></button>
+                                                                }
+                                                            </FeatureComponent>
+                                                        }
+                                                        <FeatureComponent
+                                                            Feature="@UiFeatureIds.IMS_MAIL_REPLY">
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm btn-outline-secondary"
+                                                                disabled="@(!message.CanReply)"
+                                                                title="@Translations.ImsMail_Reply" aria-label="@Translations.ImsMail_Reply"
+                                                                @onclick='() => ComposeActionAsync(_conversation.ConversationId, message, MailConstants.REPLY)'><i class="fa-solid fa-reply" aria-hidden="true"></i></button>
+                                                        </FeatureComponent>
+                                                        <FeatureComponent
+                                                            Feature="@UiFeatureIds.IMS_MAIL_REPLY_ALL">
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm btn-outline-secondary"
+                                                                disabled="@(!message.CanReply)"
+                                                                title="@Translations.ImsMail_ReplyAll" aria-label="@Translations.ImsMail_ReplyAll"
+                                                                @onclick='() => ComposeActionAsync(_conversation.ConversationId, message, MailConstants.REPLY_ALL)'><i class="fa-solid fa-reply-all" aria-hidden="true"></i></button>
+                                                        </FeatureComponent>
+                                                        <FeatureComponent
+                                                            Feature="@UiFeatureIds.IMS_MAIL_FORWARD">
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm btn-outline-secondary"
+                                                                disabled="@(!message.CanForward)"
+                                                                title="@Translations.CommunicationMessages_Forward" aria-label="@Translations.CommunicationMessages_Forward"
+                                                                @onclick='() => ComposeActionAsync(_conversation.ConversationId, message, MailConstants.FORWARD)'><i class="fa-solid fa-share" aria-hidden="true"></i></button>
+                                                        </FeatureComponent>
+                                                        <button type="button" class="btn btn-sm ims-mail__toggle" aria-expanded="@_expandedMessages.Contains(message.MessageKey).ToString().ToLowerInvariant()"
+                                                                aria-label="@toggleLabel" title="@toggleLabel" @onclick="() => ToggleMessageAsync(message)">
+                                                            <i class="fa-solid fa-chevron-down ims-mail__chevron" aria-hidden="true"></i>
+                                                        </button>
+                                                    </div>
+                                                    <span class="ims-mail__message-aside">
+                                                        <time
+                                                            datetime="@message.Timestamp.ToString("O")"
+                                                            title="@message.Timestamp.ToLocalTime().ToString("f")">@message.Timestamp.ToLocalTime().ToString("g")</time>
+                                                    </span>
+                                                </header>
+                                                @if (_expandedMessages.Contains(message.MessageKey))
+                                                {
+                                                    <div class="ims-mail__message-content">
+                                                        <MailBody Html="@message.QuotedBodyHtml" />
+                                                    </div>
+                                                }
+                                            </article>
+                                        }
+                                    </div>
+                                </div>
+                                <footer class="ims-mail__history-pagination">
+                                    <PaginationComponent
+                                        CurrentPage="_conversation.Messages.CurrentPage"
+                                        PageSize="_conversation.Messages.PageSize"
+                                        TotalPages="_conversation.Messages.TotalPages"
+                                        HasPreviousPage="_conversation.Messages.HasPreviousPage"
+                                        HasNextPage="_conversation.Messages.HasNextPage"
+                                        OnPageChanged="ChangeHistoryAsync"
+                                        OnPageSizeChanged="ChangeHistorySizeAsync" />
+                                </footer>
+                            }
+                            else
+                            {
+                                <div
+                                    class="ims-mail__empty ims-mail__empty--reading">
+                                    <i
+                                        class="fa-regular fa-envelope-open"
+                                        aria-hidden="true"></i>
+                                    <p>@Translations.ImsMail_SelectMessage</p>
+                                </div>
+                            }
+                        }
+                    </section>
+                </div>
+            </div>
+        </section>
+    }
+</FeatureComponent>

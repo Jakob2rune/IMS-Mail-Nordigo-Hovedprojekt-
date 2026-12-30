@@ -1,0 +1,61 @@
+.recipient-name {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: inherit;
+    overflow-wrap: anywhere;
+}
+
+.recipient-name:hover, .recipient-name:focus-visible {
+    text-decoration: underline;
+}
+
+.recipient-info {
+    display: inline-block;
+    max-width: 100%;
+}
+
+.recipient-row {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+}
+
+.recipient-card {
+    position: fixed;
+    inset: auto;
+    position-area: bottom span-right;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+    margin: 0;
+    width: max-content;
+    max-width: calc(100vw - 1rem);
+    padding: .875rem;
+    border: 1px solid var(--ndg-color-border);
+    border-radius: .5rem;
+    background: var(--ndg-color-surface);
+    color: var(--ndg-color-text);
+    box-shadow: var(--ndg-shadow-card);
+    font-size: .875rem;
+    font-weight: 400;
+    text-align: left;
+    white-space: nowrap;
+    overflow: auto;
+}
+
+.recipient-card:popover-open {
+    display: grid;
+    gap: .5rem;
+}
+
+.recipient-fields {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: .25rem 1rem;
+    margin-bottom: .25rem;
+}
+
+.recipient-fields strong {
+    color: var(--ndg-color-text-muted);
+}

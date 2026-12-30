@@ -1,0 +1,2242 @@
+diff --git a/IMSv3.API.Tests/Controllers/CommunicationDetailResponseTests.cs b/IMSv3.API.Tests/Controllers/CommunicationDetailResponseTests.cs
+index 9ea1047b..cf384404 100644
+--- a/IMSv3.API.Tests/Controllers/CommunicationDetailResponseTests.cs
++++ b/IMSv3.API.Tests/Controllers/CommunicationDetailResponseTests.cs
+@@ -8,0 +9 @@ using IMSv3.Domain.Entities.Communications;
++using IMSv3.Domain.Filtering.Communications;
+@@ -68,0 +70,6 @@ namespace IMSv3.API.Tests.Controllers
++            public Task<ServiceResult<CommunicationDispatchDto>> Send(RoutedCommunicationDto request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
++            public Task<ServiceResult> SetMailSeenAsync(Guid conversationId, long? messageId, bool isSeen, CancellationToken cancellationToken) => throw new NotSupportedException();
++            public Task<ServiceResult> SetMailConversationFolderAsync(Guid conversationId, string? folder, CancellationToken cancellationToken) => throw new NotSupportedException();
++            public Task<PaginatedResult<MailConversationSummaryDto>> GetMailboxAsync(MailboxFilterOptions filters, CancellationToken cancellationToken) => throw new NotSupportedException();
++            public Task<ServiceResult<MailConversationDto>> GetMailConversationAsync(Guid id, MailConversationFilterOptions filters, CancellationToken cancellationToken) => throw new NotSupportedException();
++
+diff --git a/IMSv3.API.Tests/Controllers/CommunicationModelBoundaryTests.cs b/IMSv3.API.Tests/Controllers/CommunicationModelBoundaryTests.cs
+index c92a55d4..1dbe89d0 100644
+--- a/IMSv3.API.Tests/Controllers/CommunicationModelBoundaryTests.cs
++++ b/IMSv3.API.Tests/Controllers/CommunicationModelBoundaryTests.cs
+@@ -9,0 +10 @@ using IMSv3.Domain.Entities.Communications;
++using IMSv3.Domain.Filtering.Communications;
+@@ -10,0 +12,2 @@ using Microsoft.AspNetCore.Http;
++using Microsoft.AspNetCore.Mvc;
++using System.Security.Claims;
+@@ -111,0 +115,162 @@ namespace IMSv3.API.Tests.Controllers
++        [TestMethod]
++        public async Task Post_PartialDelivery_ReturnsHttp200WithWarningAndFailedRecipients()
++        {
++            CommunicationDispatchDto dispatch = new()
++            {
++                SuccessfulType = CommunicationType.Email,
++                DeliveryStatus = CommunicationDispatchDto.PARTIAL_DELIVERY_STATUS,
++                Warning = "Partial email delivery.",
++                FailedRecipients = ["rejected@example.test"],
++                Attempts =
++                [
++                    new CommunicationAttemptDto
++                    {
++                        CommunicationType = CommunicationType.Email,
++                        Source = "Requested",
++                        Succeeded = false,
++                        ErrorCode = nameof(ServiceErrorCode.PartialExternalDelivery),
++                        FailedRecipients = ["rejected@example.test"]
++                    }
++                ]
++            };
++            CapturingService service = new() { DispatchResult = new ServiceResult<CommunicationDispatchDto>(dispatch) };
++            CommunicationsController controller = new(service, null!, null!);
++
++            IResult result = await controller.Post(
++                12,
++                new EmailCreate
++                {
++                    To = "accepted@example.test",
++                    Cc = "rejected@example.test",
++                    Subject = "Subject",
++                    Body = "Body"
++                },
++                CancellationToken.None);
++
++            Assert.AreEqual(StatusCodes.Status200OK, ((IStatusCodeHttpResult)result).StatusCode);
++            CommunicationDispatchResultResponse response = (CommunicationDispatchResultResponse)((IValueHttpResult)result).Value!;
++            JsonElement json = JsonSerializer.SerializeToElement(response, JsonOptions);
++            Assert.AreEqual("Partial", json.GetProperty("deliveryStatus").GetString());
++            Assert.AreEqual(dispatch.Warning, json.GetProperty("warning").GetString());
++            Assert.AreEqual("rejected@example.test", json.GetProperty("failedRecipients")[0].GetString());
++            Assert.IsFalse(response.Attempts.Single().Succeeded);
++            CollectionAssert.AreEqual(dispatch.FailedRecipients, response.Attempts.Single().FailedRecipients);
++        }
++
++        [TestMethod]
++        [DataRow("Customer", ServiceErrorCode.PartialExternalDelivery)]
++        [DataRow("Agent", ServiceErrorCode.PartialExternalDelivery)]
++        [DataRow("Customer", ServiceErrorCode.None)]
++        [DataRow("Agent", ServiceErrorCode.None)]
++        [DataRow("Customer", ServiceErrorCode.ExternalServiceError)]
++        [DataRow("Agent", ServiceErrorCode.ExternalServiceError)]
++        public async Task PostRoutedEmail_MapsServiceDeliveryOutcome(string recipientType, ServiceErrorCode outcome)
++        {
++            bool isPartial = outcome == ServiceErrorCode.PartialExternalDelivery;
++            CommunicationDispatchDto dispatch = new()
++            {
++                SuccessfulType = outcome == ServiceErrorCode.ExternalServiceError ? null : CommunicationType.Email,
++                DeliveryStatus = isPartial ? CommunicationDispatchDto.PARTIAL_DELIVERY_STATUS : null,
++                Warning = isPartial ? "Partial delivery for rejected@example.test." : null,
++                FailedRecipients = isPartial ? ["rejected@example.test"] : [],
++                Attempts =
++                [
++                    new CommunicationAttemptDto
++                    {
++                        CommunicationType = CommunicationType.Email,
++                        Source = "Requested",
++                        Succeeded = outcome == ServiceErrorCode.None,
++                        ErrorCode = outcome == ServiceErrorCode.None ? null : outcome.ToString(),
++                        FailedRecipients = outcome == ServiceErrorCode.None ? [] : ["rejected@example.test"]
++                    }
++                ]
++            };
++            CapturingService service = new()
++            {
++                RoutedResult = outcome == ServiceErrorCode.ExternalServiceError
++                    ? new ServiceResult<CommunicationDispatchDto>(dispatch, outcome, "Recipients rejected.")
++                    : new ServiceResult<CommunicationDispatchDto>(dispatch)
++            };
++            CommunicationsController controller = new(service, null!, null!)
++            {
++                ControllerContext = new ControllerContext
++                {
++                    HttpContext = new DefaultHttpContext
++                    {
++                        User = new ClaimsPrincipal(
++                            new ClaimsIdentity(
++                                [
++                                    new Claim(
++                                        "modulePermissions",
++                                        "{\"Customer\":{\"Read\":true},\"User\":{\"Read\":true}}")
++                                ],
++                                "Test"))
++                    }
++                }
++            };
++
++            IResult result = await controller.PostRoutedEmail(new RoutedCommunicationDto
++            {
++                Subject = "Subject",
++                Body = "Body",
++                ToRecipients =
++                [
++                    new MailRecipientReference
++                    {
++                        RecipientType = recipientType,
++                        RecipientId = 12
++                    }
++                ]
++            });
++
++            if (outcome == ServiceErrorCode.ExternalServiceError)
++            {
++                Assert.AreEqual(StatusCodes.Status422UnprocessableEntity, ((IStatusCodeHttpResult)result).StatusCode);
++                ProblemDetails problem = (ProblemDetails)((IValueHttpResult)result).Value!;
++                CommunicationAttemptResponse attempt = ((IEnumerable<CommunicationAttemptResponse>)problem.Extensions["Attempts"]!).Single();
++                CollectionAssert.AreEqual(new[] { "rejected@example.test" }, attempt.FailedRecipients);
++                return;
++            }
++
++            if (!isPartial)
++            {
++                Assert.AreEqual(StatusCodes.Status202Accepted, ((IStatusCodeHttpResult)result).StatusCode);
++                JsonElement submitted = JsonSerializer.SerializeToElement(((IValueHttpResult)result).Value, JsonOptions);
++                Assert.AreEqual("Submitted", submitted.GetProperty("status").GetString());
++                return;
++            }
++
++            Assert.AreEqual(StatusCodes.Status200OK, ((IStatusCodeHttpResult)result).StatusCode);
++            CommunicationDispatchResultResponse response = (CommunicationDispatchResultResponse)((IValueHttpResult)result).Value!;
++            Assert.AreEqual(CommunicationType.Email, response.SuccessfulType);
++            Assert.AreEqual(CommunicationDispatchDto.PARTIAL_DELIVERY_STATUS, response.DeliveryStatus);
++            StringAssert.Contains(response.Warning!, "rejected@example.test");
++            CollectionAssert.AreEqual(new[] { "rejected@example.test" }, response.FailedRecipients);
++        }
++
++        [TestMethod]
++        public async Task Post_AllRecipientsRejected_RemainsAnError()
++        {
++            CapturingService service = new()
++            {
++                DispatchResult = new ServiceResult<CommunicationDispatchDto>(
++                    new CommunicationDispatchDto(),
++                    ServiceErrorCode.ExternalServiceError,
++                    "All recipients rejected.")
++            };
++            CommunicationsController controller = new(service, null!, null!);
++
++            IResult result = await controller.Post(
++                12,
++                new EmailCreate
++                {
++                    To = "rejected@example.test",
++                    Subject = "Subject",
++                    Body = "Body"
++                },
++                CancellationToken.None);
++
++            Assert.AreEqual(StatusCodes.Status422UnprocessableEntity, ((IStatusCodeHttpResult)result).StatusCode);
++            Assert.IsInstanceOfType<ProblemDetails>(((IValueHttpResult)result).Value);
++        }
++
+@@ -152,0 +318,8 @@ namespace IMSv3.API.Tests.Controllers
++            public ServiceResult<CommunicationDispatchDto>? DispatchResult { get; set; }
++            public ServiceResult<CommunicationDispatchDto> RoutedResult { get; set; } = new(new CommunicationDispatchDto { SuccessfulType = CommunicationType.Email });
++            public Task<ServiceResult<CommunicationDispatchDto>> Send(RoutedCommunicationDto request, CancellationToken cancellationToken = default) => Task.FromResult(RoutedResult);
++            public Task<ServiceResult> SetMailSeenAsync(Guid conversationId, long? messageId, bool isSeen, CancellationToken cancellationToken) => throw new NotSupportedException();
++            public Task<ServiceResult> SetMailConversationFolderAsync(Guid conversationId, string? folder, CancellationToken cancellationToken) => throw new NotSupportedException();
++            public Task<PaginatedResult<MailConversationSummaryDto>> GetMailboxAsync(MailboxFilterOptions filters, CancellationToken cancellationToken) => throw new NotSupportedException();
++            public Task<ServiceResult<MailConversationDto>> GetMailConversationAsync(Guid id, MailConversationFilterOptions filters, CancellationToken cancellationToken) => throw new NotSupportedException();
++
+@@ -159,0 +333,2 @@ namespace IMSv3.API.Tests.Controllers
++                if (DispatchResult is not null)
++                    return Task.FromResult(DispatchResult);
+diff --git a/IMSv3.API/Controllers/CommunicationsController.cs b/IMSv3.API/Controllers/CommunicationsController.cs
+index 9c985916..f9e44ea1 100644
+--- a/IMSv3.API/Controllers/CommunicationsController.cs
++++ b/IMSv3.API/Controllers/CommunicationsController.cs
+@@ -16,0 +17 @@ using IMSv3.Domain.Utilities;
++using IMSv3.Domain.Filtering.Communications;
+@@ -33,0 +35 @@ namespace IMSv3.API.Controllers
++        private readonly IMailRecipientService? _mailRecipientService;
+@@ -37,4 +39 @@ namespace IMSv3.API.Controllers
+-        public CommunicationsController(
+-            ICommunicationService communicationService,
+-            ICommunicationSettingsService communicationSettingsService,
+-            IUserCommunicationSettingsService userCommunicationSettingsService)
++        public CommunicationsController(ICommunicationService communicationService, ICommunicationSettingsService communicationSettingsService, IUserCommunicationSettingsService userCommunicationSettingsService, IMailRecipientService? mailRecipientService = null)
+@@ -41,0 +41 @@ namespace IMSv3.API.Controllers
++            _mailRecipientService = mailRecipientService;
+@@ -311,0 +312,212 @@ namespace IMSv3.API.Controllers
++        /// <summary>Searches the recipients the authenticated user may select for an email.</summary>
++        /// <param name="query">The recipient type, search text, page number and page size.</param>
++        /// <param name="cancellationToken">Stops the lookup when the client abandons the request.</param>
++        /// <returns>A page of matching recipients, or status 499 if the client canceled the lookup.</returns>
++        [HttpGet("communications/recipients")]
++        [ModuleAccess(ModuleConstants.COMMUNICATION, PermissionType.Read)]
++        public async Task<IResult> GetRecipients([FromQuery] MailRecipientQuery query, CancellationToken cancellationToken)
++        {
++            if (query.RecipientType is not ("Customer" or "Agent")
++                || query.Page < 1
++                || query.Max < 1
++                || query.Max > 30
++                || query.Page > int.MaxValue / query.Max)
++                return Results.BadRequest(new ProblemDetails { Detail = "Invalid recipient type or pagination." });
++
++            if (!CanReadRecipientType(query.RecipientType))
++                return Results.Forbid();
++
++            if (_mailRecipientService is null)
++                return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable);
++
++            PaginatedResult<MailRecipientDto> result;
++            try
++            {
++                result = await _mailRecipientService.FindRecipientsAsync(
++                    query.RecipientType,
++                    query.Search?.Trim() ?? string.Empty,
++                    query.Page,
++                    query.Max,
++                    cancellationToken);
++            }
++            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
++            {
++                return Results.StatusCode(StatusCodes.Status499ClientClosedRequest);
++            }
++
++            if (result.HasError)
++                return result.BuildErrorResponse();
++
++            PaginatedResponse<object> response = result.ToPaginatedResponse(
++                recipient => (object)new
++                {
++                    recipient.RecipientType,
++                    recipient.RecipientId,
++                    recipient.DisplayName,
++                    recipient.Address
++                },
++                query.Page,
++                query.Max,
++                (null, null));
++            response.CurrentPage = query.Page;
++
++            return Results.Ok(response);
++        }
++
++        [HttpPost("communications")]
++        [ActivityAction(UserActivityAction.Shared)]
++        [ModuleAccess(ModuleConstants.COMMUNICATION, PermissionType.Create)]
++        [ProducesResponseType(StatusCodes.Status200OK, Type = typeof(CommunicationDispatchResultResponse))]
++        [ProducesResponseType(StatusCodes.Status202Accepted)]
++        public async Task<IResult> PostRoutedEmail(RoutedCommunicationDto request, CancellationToken cancellationToken = default)
++        {
++            if (request.Action is not null && !CanReadModule(ModuleConstants.COMMUNICATION))
++                return Results.Forbid();
++
++            IEnumerable<MailRecipientReference> recipients = (request.ToRecipients ?? [])
++                .Concat(request.CcRecipients ?? [])
++                .Concat(request.BccRecipients ?? []);
++            if (recipients.Any(recipient =>
++                recipient is not null
++                && (recipient.RecipientType is "Customer" or "Agent")
++                && !CanReadRecipientType(recipient.RecipientType)))
++                return Results.Forbid();
++
++            ServiceResult<CommunicationDispatchDto> result = await _communicationService.Send(request, cancellationToken);
++            if (result.HasError)
++                return result.BuildErrorResponse(new Dictionary<string, object?>
++                {
++                    ["Attempts"] = result.Value?.Attempts.Select(attempt => (CommunicationAttemptResponse)attempt).ToList()
++                });
++
++            if (result.Value!.DeliveryStatus == CommunicationDispatchDto.PARTIAL_DELIVERY_STATUS)
++                return Results.Ok((CommunicationDispatchResultResponse)result.Value);
++
++            return Results.Accepted(value: new { Status = "Submitted" });
++        }
++
++        private bool CanReadRecipientType(string recipientType)
++        {
++            return CanReadModule(recipientType == "Customer" ? ModuleConstants.CUSTOMER : ModuleConstants.USER);
++        }
++
++        private bool CanReadModule(string module)
++        {
++            try
++            {
++                Dictionary<string, ModulePermission>? permissions = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, ModulePermission>>(
++                    User.FindFirst("modulePermissions")?.Value ?? "{}");
++
++                return permissions is not null
++                    && permissions.TryGetValue(module, out ModulePermission? permission)
++                    && permission.Read;
++            }
++            catch (System.Text.Json.JsonException)
++            {
++                return false;
++            }
++        }
++
++        /// <summary>Lists conversations visible to the current agent, including outgoing delivery status and the display participant.</summary>
++        /// <param name="filters">Mailbox folder, optional search text and pagination.</param>
++        /// <param name="cancellationToken">Cancels the mailbox lookup.</param>
++        /// <returns>A page of summaries with restricted recipient details removed, or an error for an invalid or unavailable mailbox.</returns>
++        [HttpGet("communications/mailbox")]
++        [ModuleAccess(ModuleConstants.COMMUNICATION, PermissionType.Read)]
++        [ProducesResponseType(StatusCodes.Status200OK, Type = typeof(PaginatedResponse<MailConversationSummaryResponse>))]
++        public async Task<IResult> GetMailbox([FromQuery] MailboxFilterOptions filters, CancellationToken cancellationToken = default)
++        {
++            PaginatedResult<MailConversationSummaryDto> result = await _communicationService.GetMailboxAsync(filters, cancellationToken);
++            if (result.HasError)
++                return result.BuildErrorResponse();
++
++            foreach (MailConversationSummaryDto summary in result.Value!)
++            {
++                if (summary.DisplayParticipant is MailParticipantDto participant)
++                    RestrictParticipant(participant);
++            }
++
++            PaginatedResponse<MailConversationSummaryResponse> response = result.ToPaginatedResponse(
++                summary => (MailConversationSummaryResponse)summary,
++                filters.Page,
++                filters.Max ?? 10,
++                (null, null));
++            response.CurrentPage = filters.Page;
++
++            return Results.Ok(response);
++        }
++
++        /// <summary>Marks all received messages in the conversation as seen for the authenticated agent.</summary>
++        /// <param name="id">The conversation identifier.</param>
++        /// <param name="cancellationToken">Cancels the request.</param>
++        /// <returns>No content on success, or not found when there are no received messages for this agent.</returns>
++        [HttpPost("communications/conversations/{id:guid}/seen")]
++        [ModuleAccess(ModuleConstants.COMMUNICATION, PermissionType.Read)]
++        [ProducesResponseType(StatusCodes.Status204NoContent)]
++        [ProducesResponseType(StatusCodes.Status404NotFound)]
++        public async Task<IResult> MarkConversationSeen(Guid id, CancellationToken cancellationToken)
++        {
++            ServiceResult result = await _communicationService.SetMailSeenAsync(id, null, true, cancellationToken);
++            return result.HasError ? result.BuildErrorResponse() : Results.NoContent();
++        }
++
++        /// <summary>Updates the agent's read state for a received message. Marking unread targets the latest received message in an Inbox conversation.</summary>
++        /// <param name="id">The conversation identifier.</param>
++        /// <param name="messageId">The routed message identifier.</param>
++        /// <param name="isSeen">True to mark as read, false to mark as unread.</param>
++        /// <param name="cancellationToken">Cancels the request.</param>
++        /// <returns>No content on success, or an error if the message is unavailable or ineligible.</returns>
++        [HttpPost("communications/conversations/{id:guid}/messages/{messageId:long}/seen")]
++        [ModuleAccess(ModuleConstants.COMMUNICATION, PermissionType.Read)]
++        [ProducesResponseType(StatusCodes.Status204NoContent)]
++        [ProducesResponseType(StatusCodes.Status400BadRequest)]
++        [ProducesResponseType(StatusCodes.Status404NotFound)]
++        public async Task<IResult> SetMailMessageSeen(Guid id, long messageId, [FromBody] bool isSeen, CancellationToken cancellationToken)
++        {
++            ServiceResult result = await _communicationService.SetMailSeenAsync(id, messageId, isSeen, cancellationToken);
++            return result.HasError ? result.BuildErrorResponse() : Results.NoContent();
++        }
++
++        [HttpPost("communications/conversations/{id:guid}/folder")]
++        [ModuleAccess(ModuleConstants.COMMUNICATION, PermissionType.Read)]
++        [ProducesResponseType(StatusCodes.Status204NoContent)]
++        [ProducesResponseType(StatusCodes.Status400BadRequest)]
++        [ProducesResponseType(StatusCodes.Status404NotFound)]
++        public async Task<IResult> SetMailConversationFolder(Guid id, MailConversationFolderRequest request, CancellationToken cancellationToken)
++        {
++            ServiceResult result = await _communicationService.SetMailConversationFolderAsync(id, request.Folder, cancellationToken);
++            return result.HasError ? result.BuildErrorResponse() : Results.NoContent();
++        }
++
++        private void RestrictParticipant(MailParticipantDto participant)
++        {
++            if (participant.RecipientType is string type && !CanReadRecipientType(type))
++            {
++                participant.RecipientType = null;
++                participant.RecipientId = null;
++                participant.Address = null;
++            }
++        }
++
++        /// <summary>Reads the current agent's conversation history with outgoing delivery status and permitted participant details.</summary>
++        /// <param name="id">The conversation identifier.</param>
++        /// <param name="filters">Mailbox folder and message pagination.</param>
++        /// <param name="cancellationToken">Cancels the history lookup.</param>
++        /// <returns>The requested message page, a not-found response for an unavailable conversation, or a request error.</returns>
++        [HttpGet("communications/conversations/{id:guid}")]
++        [ModuleAccess(ModuleConstants.COMMUNICATION, PermissionType.Read)]
++        [ProducesResponseType(StatusCodes.Status200OK, Type = typeof(MailConversationResponse))]
++        [ProducesResponseType(StatusCodes.Status404NotFound)]
++        public async Task<IResult> GetMailConversation(Guid id, [FromQuery] MailConversationFilterOptions filters, CancellationToken cancellationToken = default)
++        {
++            ServiceResult<MailConversationDto> result = await _communicationService.GetMailConversationAsync(id, filters, cancellationToken);
++            if (result.HasError)
++                return result.BuildErrorResponse();
++
++            foreach (MailMessageDto message in result.Value!.Messages.Value!)
++            {
++                foreach (MailParticipantDto participant in message.Participants)
++                    RestrictParticipant(participant);
++            }
++            return Results.Ok(new MailConversationResponse(result.Value!, filters));
++        }
+diff --git a/IMSv3.API/Models/Communications/CommunicationAttemptResponse.cs b/IMSv3.API/Models/Communications/CommunicationAttemptResponse.cs
+index 9e1fccf5..3e7c9603 100644
+--- a/IMSv3.API/Models/Communications/CommunicationAttemptResponse.cs
++++ b/IMSv3.API/Models/Communications/CommunicationAttemptResponse.cs
+@@ -13,0 +14 @@ namespace IMSv3.API.Models.Communications
++        public List<string> FailedRecipients { get; set; } = [];
+@@ -22 +23,2 @@ namespace IMSv3.API.Models.Communications
+-            Message = dto.Message
++            Message = dto.Message,
++            FailedRecipients = dto.FailedRecipients
+diff --git a/IMSv3.API/Models/Communications/CommunicationDispatchResultResponse.cs b/IMSv3.API/Models/Communications/CommunicationDispatchResultResponse.cs
+index 17b6fb5d..8b9342ed 100644
+--- a/IMSv3.API/Models/Communications/CommunicationDispatchResultResponse.cs
++++ b/IMSv3.API/Models/Communications/CommunicationDispatchResultResponse.cs
+@@ -7,0 +8,3 @@ namespace IMSv3.API.Models.Communications
++        public string? DeliveryStatus { get; set; }
++        public string? Warning { get; set; }
++        public List<string> FailedRecipients { get; set; } = [];
+@@ -12,0 +16,3 @@ namespace IMSv3.API.Models.Communications
++            DeliveryStatus = dto.DeliveryStatus,
++            Warning = dto.Warning,
++            FailedRecipients = dto.FailedRecipients.ToList(),
+diff --git a/IMSv3.API/Utilities/ServiceExtensions.cs b/IMSv3.API/Utilities/ServiceExtensions.cs
+index c757423b..06711937 100644
+--- a/IMSv3.API/Utilities/ServiceExtensions.cs
++++ b/IMSv3.API/Utilities/ServiceExtensions.cs
+@@ -390,0 +391 @@ namespace IMSv3.API.Utilities
++            providers.AddScoped<IMailRecipientService, MailRecipientService>();
+@@ -615 +616,3 @@ namespace IMSv3.API.Utilities
+-            providers.AddScoped<ICompanyConfigRepository, LegacyCompanyConfigRepository>();
++            providers.AddScoped<IFirmaConfigRepository, LegacyFirmaConfigRepository>();
++            providers.AddScoped<ILegacyMailRecipientRepository, LegacyMailRecipientRepository>();
++            providers.AddScoped<ILegacyMailRelationRepository, LegacyMailRelationRepository>();
+diff --git a/IMSv3.Application.Tests/Repositories/LegacyCompanyConfigRepositoryTests.cs b/IMSv3.Application.Tests/Repositories/LegacyFirmaConfigRepositoryTests.cs
+similarity index 78%
+rename from IMSv3.Application.Tests/Repositories/LegacyCompanyConfigRepositoryTests.cs
+rename to IMSv3.Application.Tests/Repositories/LegacyFirmaConfigRepositoryTests.cs
+index 9f3aeec2..dd94145d 100644
+--- a/IMSv3.Application.Tests/Repositories/LegacyCompanyConfigRepositoryTests.cs
++++ b/IMSv3.Application.Tests/Repositories/LegacyFirmaConfigRepositoryTests.cs
+@@ -4 +4 @@ using IMSv3.Domain.AntiCorruption.Interfaces;
+-using IMSv3.Domain.Entities;
++using IMSv3.Domain.AntiCorruption.Entities;
+@@ -14 +14 @@ namespace IMSv3.Application.Tests.Repositories
+-    public sealed class LegacyCompanyConfigRepositoryTests
++    public sealed class LegacyFirmaConfigRepositoryTests
+@@ -22 +22 @@ namespace IMSv3.Application.Tests.Repositories
+-            LegacyCompanyConfigRepository repository = new(context, access.Object);
++            LegacyFirmaConfigRepository repository = new(context, access.Object);
+@@ -24 +24 @@ namespace IMSv3.Application.Tests.Repositories
+-            CompanyConfig result = await repository.GetCurrentAsync();
++            FirmaConfig result = await repository.GetCurrentAsync();
+@@ -36 +36 @@ namespace IMSv3.Application.Tests.Repositories
+-            LegacyCompanyConfigRepository repository = new(context, access.Object);
++            LegacyFirmaConfigRepository repository = new(context, access.Object);
+@@ -38 +38 @@ namespace IMSv3.Application.Tests.Repositories
+-            CompanyConfig result = await repository.GetCurrentAsync();
++            FirmaConfig result = await repository.GetCurrentAsync();
+@@ -42 +42 @@ namespace IMSv3.Application.Tests.Repositories
+-            Assert.AreEqual("dbo", context.Model.FindEntityType(typeof(IMSv3.AntiCorruption.LegacyEntities.FirmaConfig))!.GetSchema());
++            Assert.AreEqual("dbo", context.Model.FindEntityType(typeof(FirmaConfig))!.GetSchema());
+diff --git a/IMSv3.Application.Tests/Services/CommunicationServiceTests.cs b/IMSv3.Application.Tests/Services/CommunicationServiceTests.cs
+index 800b6888..5432fd79 100644
+--- a/IMSv3.Application.Tests/Services/CommunicationServiceTests.cs
++++ b/IMSv3.Application.Tests/Services/CommunicationServiceTests.cs
+@@ -0,0 +1 @@
++using System.Net.Mail;
+@@ -767,0 +769,168 @@ namespace IMSv3.Application.Tests.Services
++        [TestMethod]
++        [DataRow(false)]
++        [DataRow(true)]
++        public async Task Send_PartialEmail_ReturnsWarningWithoutFallbackAndCompletesDraft(bool storedDraft)
++        {
++            byte[] version = [1, 2, 3];
++            CommunicationMessage draft = new()
++            {
++                ID = 42,
++                CustomerId = 12,
++                ConcurrencyVersion = version
++            };
++            Mock<ICommunicationMessageRepository> drafts = new();
++            drafts.Setup(repository => repository.GetAsync(42, true)).ReturnsAsync(draft);
++            Mock<IConcurrencyRequestContext> concurrency = new();
++            concurrency.SetupGet(context => context.ExpectedVersion).Returns(version);
++            Mock<ICommunicationChannelSender> email = CreateSender(
++                CommunicationType.Email,
++                new EmailDeliveryResult(["rejected@example.test"], true));
++            Mock<ICommunicationChannelSender> sms = CreateSender(CommunicationType.Sms, ServiceResult.Success);
++            CommunicationService service = new(
++                Mock.Of<ILogger<CommunicationService>>(),
++                CreateSettings(
++                    new EffectiveCommunicationSettingDto(CommunicationType.Email, 1, "Company"),
++                    new EffectiveCommunicationSettingDto(CommunicationType.Sms, 2, "Company")).Object,
++                CreateCustomerRepository().Object,
++                [email.Object, sms.Object],
++                Mock.Of<IUserRepository>(),
++                CreateUserProvider(),
++                [],
++                new CommunicationMapper(),
++                drafts.Object,
++                concurrency.Object);
++            CommunicationDto request = new()
++            {
++                TemplateId = 7,
++                Id = storedDraft ? 42 : 0,
++                Status = storedDraft ? CommunicationStatusType.Draft : default
++            };
++
++            ServiceResult<CommunicationDispatchDto> result = await service.Send(12, request);
++
++            Assert.IsFalse(result.HasError);
++            Assert.AreEqual(CommunicationType.Email, result.Value!.SuccessfulType);
++            Assert.AreEqual(CommunicationDispatchDto.PARTIAL_DELIVERY_STATUS, result.Value.DeliveryStatus);
++            StringAssert.Contains(result.Value.Warning!, "rejected@example.test");
++            CollectionAssert.AreEqual(new[] { "rejected@example.test" }, result.Value.FailedRecipients);
++            Assert.HasCount(1, result.Value.Attempts);
++            Assert.IsFalse(result.Value.Attempts.Single().Succeeded);
++            email.Verify(
++                sender => sender.SendAsync(It.IsAny<Customer>(), 112, request, It.IsAny<CancellationToken>()),
++                Times.Once);
++            sms.Verify(
++                sender => sender.SendAsync(
++                    It.IsAny<Customer>(),
++                    It.IsAny<int>(),
++                    It.IsAny<CommunicationDto>(),
++                    It.IsAny<CancellationToken>()),
++                Times.Never);
++            drafts.Verify(repository => repository.RemoveAsync(draft), storedDraft ? Times.Once() : Times.Never());
++        }
++
++        [TestMethod]
++        [DataRow(ServiceErrorCode.None)]
++        [DataRow(ServiceErrorCode.PartialExternalDelivery)]
++        [DataRow(ServiceErrorCode.ExternalServiceError)]
++        public async Task Send_RoutedEmail_NormalizesTransportOutcome(ServiceErrorCode transportOutcome)
++        {
++            Mock<IUserProvider> provider = new();
++            provider.SetupGet(user => user.UserId).Returns(1);
++            provider.SetupGet(user => user.CurrentUserId).Returns(1);
++            Mock<IUserRepository> users = new();
++            users.Setup(repository => repository.GetAsync(1, false)).ReturnsAsync(new User
++            {
++                ID = 1,
++                LegacyID = 207,
++                DisplayName = "Sender",
++                Type = UserType.Agent,
++                IdentityID = 1,
++                Identity = new Identity
++                {
++                    FirstName = "Sender",
++                    Email = "sender@example.test"
++                }
++            });
++            Mock<IMailRecipientService> store = new();
++            Mock<IFirmaConfigRepository> firmaConfig = new();
++            firmaConfig.Setup(repository => repository.GetRoutingMailboxAsync(It.IsAny<CancellationToken>()))
++                .ReturnsAsync(new MailAddress("ims@example.test"));
++            store.Setup(lookup => lookup.ResolveAgentByLegacyIdAsync(207, It.IsAny<CancellationToken>()))
++                .ReturnsAsync(new MailRecipientDto
++                {
++                    RecipientType = "Agent",
++                    RecipientId = 1,
++                    LegacyId = 207
++                });
++            store.Setup(lookup => lookup.ResolveRecipientAsync("Customer", 12, It.IsAny<CancellationToken>()))
++                .ReturnsAsync(new MailRecipientDto
++                {
++                    RecipientType = "Customer",
++                    RecipientId = 12,
++                    LegacyId = 112,
++                    Alias = "ims+000012@example.test"
++                });
++            ServiceResult transportResult = transportOutcome == ServiceErrorCode.None
++                ? ServiceResult.Success
++                : new EmailDeliveryResult(
++                    ["ims+000012@example.test"],
++                    transportOutcome == ServiceErrorCode.PartialExternalDelivery);
++            Mock<IEmailService> email = new();
++            email.Setup(
++                transport => transport.SendEmailAsync(It.IsAny<EmailDto>(), It.IsAny<CancellationToken>()))
++                .ReturnsAsync(transportResult);
++            CommunicationService service = new(
++                Mock.Of<ILogger<CommunicationService>>(),
++                Mock.Of<ICommunicationSettingsService>(),
++                CreateCustomerRepository().Object,
++                [],
++                users.Object,
++                provider.Object,
++                [],
++                new CommunicationMapper(),
++                emailService: email.Object,
++                mailRecipientService: store.Object,
++                firmaConfigRepository: firmaConfig.Object);
++
++            ServiceResult<CommunicationDispatchDto> result = await service.Send(new RoutedCommunicationDto
++            {
++                Subject = "Subject",
++                Body = "<p>Body</p>",
++                ToRecipients =
++                [
++                    new MailRecipientReference
++                    {
++                        RecipientType = "Customer",
++                        RecipientId = 12
++                    }
++                ]
++            });
++
++            Assert.AreEqual(transportOutcome == ServiceErrorCode.ExternalServiceError, result.HasError);
++            Assert.HasCount(1, result.Value!.Attempts);
++            Assert.AreEqual(transportOutcome == ServiceErrorCode.None, result.Value.Attempts.Single().Succeeded);
++            if (transportOutcome == ServiceErrorCode.PartialExternalDelivery)
++            {
++                Assert.AreEqual(CommunicationDispatchDto.PARTIAL_DELIVERY_STATUS, result.Value.DeliveryStatus);
++                Assert.AreEqual(CommunicationType.Email, result.Value.SuccessfulType);
++                StringAssert.Contains(result.Value.Warning!, "ims+000012@example.test");
++                CollectionAssert.AreEqual(new[] { "ims+000012@example.test" }, result.Value.FailedRecipients);
++            }
++            else
++            {
++                Assert.IsNull(result.Value.Warning);
++                Assert.IsEmpty(result.Value.FailedRecipients);
++            }
++            if (transportOutcome == ServiceErrorCode.ExternalServiceError)
++            {
++                Assert.AreEqual(ServiceErrorCode.ExternalServiceError, result.ErrorCode);
++                Assert.IsNull(result.Value.SuccessfulType);
++                CollectionAssert.AreEqual(new[] { "ims+000012@example.test" }, result.Value.Attempts.Single().FailedRecipients);
++            }
++            email.Verify(
++                transport => transport.SendEmailAsync(
++                    It.Is<EmailDto>(message => message.To == "ims+000012@example.test" && message.UserId == 207),
++                    It.IsAny<CancellationToken>()),
++                Times.Once);
++        }
++
+diff --git a/IMSv3.Application.Tests/Services/CommunicationSettingsServiceTests.cs b/IMSv3.Application.Tests/Services/CommunicationSettingsServiceTests.cs
+index 3d09685d..6e7ff972 100644
+--- a/IMSv3.Application.Tests/Services/CommunicationSettingsServiceTests.cs
++++ b/IMSv3.Application.Tests/Services/CommunicationSettingsServiceTests.cs
+@@ -5 +5 @@ using IMSv3.Application.Utilities;
+-using IMSv3.Domain.Entities;
++using IMSv3.Domain.AntiCorruption.Entities;
+@@ -29 +29 @@ namespace IMSv3.Application.Tests.Services
+-            context.CompanyConfig.Verify(repository => repository.GetCurrentAsync(It.IsAny<CancellationToken>()), Times.Once);
++            context.FirmaConfig.Verify(repository => repository.GetCurrentAsync(It.IsAny<CancellationToken>()), Times.Once);
+@@ -150,3 +150,3 @@ namespace IMSv3.Application.Tests.Services
+-            Mock<ICompanyConfigRepository> companyConfig = new Mock<ICompanyConfigRepository>();
+-            companyConfig.Setup(repository => repository.GetCurrentAsync(It.IsAny<CancellationToken>()))
+-                .ReturnsAsync(new CompanyConfig
++            Mock<IFirmaConfigRepository> firmaConfig = new Mock<IFirmaConfigRepository>();
++            firmaConfig.Setup(repository => repository.GetCurrentAsync(It.IsAny<CancellationToken>()))
++                .ReturnsAsync(new FirmaConfig
+@@ -188 +188 @@ namespace IMSv3.Application.Tests.Services
+-                companyConfig.Object,
++                firmaConfig.Object,
+@@ -196 +196 @@ namespace IMSv3.Application.Tests.Services
+-            return new TestContext(service, companySettings, companyConfig, customerSettings, customers, customer);
++            return new TestContext(service, companySettings, firmaConfig, customerSettings, customers, customer);
+@@ -202 +202 @@ namespace IMSv3.Application.Tests.Services
+-            Mock<ICompanyConfigRepository> CompanyConfig,
++            Mock<IFirmaConfigRepository> FirmaConfig,
+diff --git a/IMSv3.Application.Tests/Services/UserCommunicationSettingsServiceTests.cs b/IMSv3.Application.Tests/Services/UserCommunicationSettingsServiceTests.cs
+index 16446853..046784b0 100644
+--- a/IMSv3.Application.Tests/Services/UserCommunicationSettingsServiceTests.cs
++++ b/IMSv3.Application.Tests/Services/UserCommunicationSettingsServiceTests.cs
+@@ -5 +5 @@ using IMSv3.Application.Utilities;
+-using IMSv3.Domain.Entities;
++using IMSv3.Domain.AntiCorruption.Entities;
+@@ -17 +17 @@ namespace IMSv3.Application.Tests.Services
+-        private readonly Mock<ICompanyConfigRepository> _company = new();
++        private readonly Mock<IFirmaConfigRepository> _company = new();
+@@ -38 +38 @@ namespace IMSv3.Application.Tests.Services
+-                .ReturnsAsync(new CompanyConfig { FromSender = "Company", EmailSignature = "<p>Company</p>" });
++                .ReturnsAsync(new FirmaConfig { FromSender = "Company", EmailSignature = "<p>Company</p>" });
+@@ -55 +55 @@ namespace IMSv3.Application.Tests.Services
+-                .ReturnsAsync(new CompanyConfig { FromSender = "Company", EmailSignature = "<p>Company</p>" });
++                .ReturnsAsync(new FirmaConfig { FromSender = "Company", EmailSignature = "<p>Company</p>" });
+@@ -69 +69 @@ namespace IMSv3.Application.Tests.Services
+-                .ReturnsAsync(new CompanyConfig());
++                .ReturnsAsync(new FirmaConfig());
+@@ -114 +114 @@ namespace IMSv3.Application.Tests.Services
+-                .ReturnsAsync(new CompanyConfig { FromSender = "LongCompanySender" });
++                .ReturnsAsync(new FirmaConfig { FromSender = "LongCompanySender" });
+@@ -126 +126 @@ namespace IMSv3.Application.Tests.Services
+-                .ReturnsAsync(new CompanyConfig());
++                .ReturnsAsync(new FirmaConfig());
+@@ -161 +161 @@ namespace IMSv3.Application.Tests.Services
+-                .ReturnsAsync(new CompanyConfig());
++                .ReturnsAsync(new FirmaConfig());
+diff --git a/IMSv3.Application/DTOs/Communication/CommunicationAttemptDto.cs b/IMSv3.Application/DTOs/Communication/CommunicationAttemptDto.cs
+index 5c6b3030..8ea4996e 100644
+--- a/IMSv3.Application/DTOs/Communication/CommunicationAttemptDto.cs
++++ b/IMSv3.Application/DTOs/Communication/CommunicationAttemptDto.cs
+@@ -12,0 +13 @@ namespace IMSv3.Application.DTOs.Communications
++        public List<string> FailedRecipients { get; set; } = [];
+diff --git a/IMSv3.Application/DTOs/Communication/CommunicationDispatchDto.cs b/IMSv3.Application/DTOs/Communication/CommunicationDispatchDto.cs
+index 8d750f6e..76a83a0b 100644
+--- a/IMSv3.Application/DTOs/Communication/CommunicationDispatchDto.cs
++++ b/IMSv3.Application/DTOs/Communication/CommunicationDispatchDto.cs
+@@ -6,0 +7,4 @@ namespace IMSv3.Application.DTOs.Communications
++        public const string PARTIAL_DELIVERY_STATUS = "Partial";
++        public string? DeliveryStatus { get; set; }
++        public string? Warning { get; set; }
++        public List<string> FailedRecipients { get; set; } = [];
+diff --git a/IMSv3.Application/DTOs/Communication/CompanyCommunicationConfigDto.cs b/IMSv3.Application/DTOs/Communication/CompanyCommunicationConfigDto.cs
+index bc0ba415..48495c6b 100644
+--- a/IMSv3.Application/DTOs/Communication/CompanyCommunicationConfigDto.cs
++++ b/IMSv3.Application/DTOs/Communication/CompanyCommunicationConfigDto.cs
+@@ -1 +1 @@
+-using IMSv3.Domain.Entities;
++using IMSv3.Domain.AntiCorruption.Entities;
+@@ -10 +10 @@ namespace IMSv3.Application.DTOs.Communications
+-        public static CompanyCommunicationConfigDto FromModel(CompanyConfig model) => new()
++        public static CompanyCommunicationConfigDto FromModel(FirmaConfig model) => new()
+diff --git a/IMSv3.Application/DTOs/Communication/Emails/EmailDto.cs b/IMSv3.Application/DTOs/Communication/Emails/EmailDto.cs
+index aedfef6d..5220caa7 100644
+--- a/IMSv3.Application/DTOs/Communication/Emails/EmailDto.cs
++++ b/IMSv3.Application/DTOs/Communication/Emails/EmailDto.cs
+@@ -18,0 +19,7 @@ namespace IMSv3.Application.DTOs.Communications.Email
++        public string? MailAction { get; set; }
++        public string? RoutingRecipientType { get; set; }
++        public long? RoutingRecipientId { get; set; }
++        public long? SourceRoutingMessageId { get; set; }
++        public string? InternetMessageId { get; set; }
++        public string? InReplyTo { get; set; }
++        public string? ReferencesHeader { get; set; }
+diff --git a/IMSv3.Application/Services/Domain/Implementations/CommunicationService.cs b/IMSv3.Application/Services/Domain/Implementations/CommunicationService.cs
+index 835885db..73c395bf 100644
+--- a/IMSv3.Application/Services/Domain/Implementations/CommunicationService.cs
++++ b/IMSv3.Application/Services/Domain/Implementations/CommunicationService.cs
+@@ -0,0 +1 @@
++using System.Net.Mail;
+@@ -12,0 +14 @@ using IMSv3.Application.Utilities;
++using IMSv3.Domain.AntiCorruption.Interfaces;
+@@ -18,0 +21,2 @@ using IMSv3.Domain.Entities.Users;
++using IMSv3.Domain.Filtering.Communications;
++using IMSv3.Domain.Filtering;
+@@ -29 +33,8 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-
++        private const int MAXIMUM_MAIL_PAGE_SIZE = 30;
++        private const string MAIL_SENDER_ROLE = "Sender";
++        private const string MAIL_TO_ROLE = "To";
++
++        private readonly IEmailService? _emailService;
++        private readonly ILegacyMailRelationRepository? _legacyMailRelationRepository;
++        private readonly IMailRecipientService? _mailRecipientService;
++        private readonly IFirmaConfigRepository? _firmaConfigRepository;
+@@ -40,11 +51 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-        public CommunicationService(
+-            ILogger<CommunicationService> logger,
+-            ICommunicationSettingsService settingsService,
+-            ICustomerRepository customerRepository,
+-            IEnumerable<ICommunicationChannelSender> senders,
+-            IUserRepository userRepository,
+-            IUserProvider userProvider,
+-            IEnumerable<ICommunicationChannelReader> readers,
+-            ICommunicationMapper communicationMapper,
+-            ICommunicationMessageRepository? communicationMessageRepository = null,
+-            IConcurrencyRequestContext? concurrencyRequestContext = null) : base(logger)
++        public CommunicationService(ILogger<CommunicationService> logger, ICommunicationSettingsService settingsService, ICustomerRepository customerRepository, IEnumerable<ICommunicationChannelSender> senders, IUserRepository userRepository, IUserProvider userProvider, IEnumerable<ICommunicationChannelReader> readers, ICommunicationMapper communicationMapper, ICommunicationMessageRepository? communicationMessageRepository = null, IConcurrencyRequestContext? concurrencyRequestContext = null, IEmailService? emailService = null, IMailRecipientService? mailRecipientService = null, IFirmaConfigRepository? firmaConfigRepository = null, ILegacyMailRelationRepository? legacyMailRelationRepository = null) : base(logger)
+@@ -51,0 +53,4 @@ namespace IMSv3.Application.Services.Domain.Implementations
++            _mailRecipientService = mailRecipientService;
++            _firmaConfigRepository = firmaConfigRepository;
++            _emailService = emailService;
++            _legacyMailRelationRepository = legacyMailRelationRepository;
+@@ -63,0 +69,360 @@ namespace IMSv3.Application.Services.Domain.Implementations
++        public async Task<ServiceResult<CommunicationDispatchDto>> Send(RoutedCommunicationDto request, CancellationToken cancellationToken = default)
++        {
++            if (_mailRecipientService is null || _emailService is null || _firmaConfigRepository is null)
++                return new ServiceResult<CommunicationDispatchDto>(ServiceErrorCode.NotImplemented, "Routed sending is unavailable.");
++
++            if (request.CommunicationType != "email"
++                || string.IsNullOrWhiteSpace(request.Subject)
++                || request.Subject.Length > 250
++                || !MessageHtml.HasContent(request.Body)
++                || request.ToRecipients is not { Count: > 0 }
++                || request.CcRecipients is null
++                || request.BccRecipients is null)
++                return new ServiceResult<CommunicationDispatchDto>(
++                    ServiceErrorCode.InvalidRequest,
++                    "Email content and at least one To recipient are required. Subjects permit 250 characters.");
++
++            List<MailRecipientReference> references = request.ToRecipients
++                .Concat(request.CcRecipients)
++                .Concat(request.BccRecipients)
++                .ToList();
++
++            if (references.Any(recipient =>
++                    recipient is null
++                    || recipient.RecipientId <= 0
++                    || recipient.RecipientType is not ("Customer" or "Agent"))
++                || references
++                    .Select(recipient => (recipient.RecipientType, recipient.RecipientId))
++                    .Distinct()
++                    .Count() != references.Count)
++                return new ServiceResult<CommunicationDispatchDto>(
++                    ServiceErrorCode.InvalidRequest,
++                    "Recipient references must be valid and unique across To, Cc and Bcc.");
++
++            ServiceResult<User> senderResult = await GetMailAgentAsync();
++            if (senderResult.HasError)
++                return new ServiceResult<CommunicationDispatchDto>(senderResult);
++
++            if (request.Action is not null || request.SourceMessageId.HasValue || request.ConversationId.HasValue)
++            {
++                if (request.Action is not ("reply" or "replyAll" or "forward")
++                    || request.SourceMessageId is not > 0
++                    || request.ConversationId is not Guid conversationId
++                    || conversationId == Guid.Empty)
++                    return new ServiceResult<CommunicationDispatchDto>(
++                        ServiceErrorCode.InvalidRequest,
++                        "A mail action requires a conversation and source message.");
++
++                MailConversationFilterOptions sourceFilter = new()
++                {
++                    SourceMessageId = request.SourceMessageId,
++                    Max = 1
++                };
++                ServiceResult<MailConversationDto> sourceResult = await _emailService.GetMailConversationAsync(
++                    senderResult.Value!.LegacyID!.Value,
++                    conversationId,
++                    sourceFilter,
++                    cancellationToken);
++
++                if (sourceResult.HasError)
++                    return new ServiceResult<CommunicationDispatchDto>(sourceResult);
++
++                MailMessageDto? source = sourceResult.Value!.Messages.Value!
++                    .SingleOrDefault(message => message.Id == request.SourceMessageId);
++
++                if (source is null || !source.CanForward || (request.Action != "forward" && !source.CanReply))
++                    return new ServiceResult<CommunicationDispatchDto>(
++                        ServiceErrorCode.InvalidRequest,
++                        "The selected message is unavailable for this action.");
++
++                if (request.Action is "reply" or "replyAll")
++                {
++                    Dictionary<string, MailRecipientDto?> resolvedAddresses = new(StringComparer.OrdinalIgnoreCase);
++                    await ResolveMailParticipantsAsync(source.Participants, senderResult.Value!, resolvedAddresses, cancellationToken);
++
++                    bool senderIsSelf = source.Participants.FirstOrDefault(participant => participant.Role == MAIL_SENDER_ROLE)?.IsSelf == true;
++                    string replyRole = senderIsSelf ? MAIL_TO_ROLE : MAIL_SENDER_ROLE;
++                    HashSet<(string? Type, int? Id)> expectedRecipients = source.Participants
++                        .Where(participant => !participant.IsSelf && participant.Role == replyRole)
++                        .Select(participant => (participant.RecipientType, participant.RecipientId))
++                        .ToHashSet();
++                    if (!expectedRecipients.SetEquals(request.ToRecipients.Select(recipient => ((string?)recipient.RecipientType, (int?)recipient.RecipientId))))
++                        return new ServiceResult<CommunicationDispatchDto>(
++                            ServiceErrorCode.InvalidRequest,
++                            "The To field must match the original reply recipients.");
++                }
++            }
++
++            User sender = senderResult.Value!;
++            if (!MailAddress.TryCreate(sender.Identity?.Email, out MailAddress? senderAddress))
++                return new ServiceResult<CommunicationDispatchDto>(
++                    ServiceErrorCode.InvalidRequest,
++                    "The authenticated sender has no email address.");
++
++            MailAddress? mailboxAddress = await _firmaConfigRepository.GetRoutingMailboxAsync(cancellationToken);
++            if (mailboxAddress is null)
++                return new ServiceResult<CommunicationDispatchDto>(ServiceErrorCode.InvalidRequest, "Email routing is not configured.");
++
++            MailRecipientDto? senderMapping = await _mailRecipientService.ResolveAgentByLegacyIdAsync(sender.LegacyID!.Value, cancellationToken);
++
++            if (senderMapping?.RecipientId != sender.ID)
++                return new ServiceResult<CommunicationDispatchDto>(
++                    ServiceErrorCode.Forbidden,
++                    "The authenticated Agent has no active routing mapping.");
++
++            List<MailRecipientDto> recipients = [];
++            foreach (MailRecipientReference reference in references)
++            {
++                MailRecipientDto? resolved = await _mailRecipientService.ResolveRecipientAsync(
++                    reference.RecipientType,
++                    reference.RecipientId,
++                    cancellationToken);
++
++                if (resolved is null)
++                    return new ServiceResult<CommunicationDispatchDto>(
++                        ServiceErrorCode.InvalidRequest,
++                        "A selected recipient is unavailable for routed email.");
++
++                recipients.Add(resolved);
++            }
++
++            Guid messageId = Guid.NewGuid();
++            string body = MessageHtml.Sanitize(request.Body);
++            string internetMessageId = "<IMSMail." + messageId.ToString("N") + "@" + mailboxAddress.Host + ">";
++            Dictionary<(string Type, int Id), MailRecipientDto> resolvedRecipients = recipients
++                .ToDictionary(recipient => (recipient.RecipientType, recipient.RecipientId));
++
++            List<MailRecipientDto> toRecipients = request.ToRecipients
++                .Select(reference => resolvedRecipients[(reference.RecipientType, reference.RecipientId)])
++                .ToList();
++
++            ServiceResult sendResult = await _emailService.SendEmailAsync(
++                new EmailDto
++                {
++                    From = senderAddress.Address,
++                    To = string.Join(";", toRecipients.Select(recipient => recipient.Alias)),
++                    Cc = string.Join(
++                        ";",
++                        request.CcRecipients.Select(recipient => resolvedRecipients[(recipient.RecipientType, recipient.RecipientId)].Alias)),
++                    Bcc = string.Join(
++                        ";",
++                        request.BccRecipients.Select(recipient => resolvedRecipients[(recipient.RecipientType, recipient.RecipientId)].Alias)),
++                    Subject = request.Subject,
++                    Body = body,
++                    UserId = sender.LegacyID!.Value,
++                    CustomerId = 0,
++                    SendInstantly = true,
++                    SystemRef = "IMSMail:" + messageId.ToString("D"),
++                    InternetMessageId = internetMessageId,
++                    MailAction = request.Action,
++                    RoutingRecipientType = toRecipients[0].RecipientType.ToLowerInvariant(),
++                    RoutingRecipientId = toRecipients[0].LegacyId,
++                    SourceRoutingMessageId = request.SourceMessageId
++                },
++                cancellationToken);
++
++            CommunicationAttemptDto attempt = CreateAttempt(
++                CommunicationType.Email,
++                "Requested",
++                0,
++                sendResult);
++            CommunicationDispatchDto dispatchResult = new() { Attempts = [attempt] };
++
++            if (sendResult.ErrorCode == ServiceErrorCode.PartialExternalDelivery)
++            {
++                MarkPartialDelivery(dispatchResult, attempt);
++                return dispatchResult;
++            }
++
++            if (sendResult.HasError)
++                return new ServiceResult<CommunicationDispatchDto>(dispatchResult, sendResult.ErrorCode, sendResult.Message);
++
++            dispatchResult.SuccessfulType = CommunicationType.Email;
++            return dispatchResult;
++        }
++
++        public async Task<PaginatedResult<MailConversationSummaryDto>> GetMailboxAsync(MailboxFilterOptions filters, CancellationToken cancellationToken)
++        {
++            if (!ValidMailPagination(filters) || !MailFolderNames.IsMailboxFolder(filters.Folder))
++                return new(ServiceErrorCode.InvalidRequest, "Invalid mailbox folder or pagination.");
++
++            ServiceResult<User> agent = await GetMailAgentAsync();
++            if (agent.HasError)
++                return new(agent.ErrorCode, agent.Message);
++
++            if (_emailService is null)
++                return new(ServiceErrorCode.NotImplemented, "Email reading is not configured.");
++
++            PaginatedResult<MailConversationSummaryDto> result = await _emailService.GetMailConversationsAsync(
++                agent.Value!.LegacyID!.Value,
++                filters,
++                cancellationToken);
++            if (result.HasError || _mailRecipientService is null)
++                return result;
++
++            Dictionary<string, MailRecipientDto?> resolvedAddresses = new(StringComparer.OrdinalIgnoreCase);
++            foreach (MailConversationSummaryDto summary in result.Value!)
++            {
++                if (summary.DisplayParticipant is MailParticipantDto display)
++                    await ResolveMailParticipantsAsync([display], agent.Value!, resolvedAddresses, cancellationToken);
++
++                string[] names = summary.Participants.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
++                for (int index = 0; index < names.Length; index++)
++                {
++                    if (index == 0 && !string.IsNullOrWhiteSpace(summary.DisplayParticipant?.Name))
++                    {
++                        names[index] = summary.DisplayParticipant.Name;
++                        continue;
++                    }
++
++                    MailRecipientDto? recipient = await ResolveMailParticipantAsync(names[index], resolvedAddresses, cancellationToken);
++                    names[index] = recipient?.DisplayName ?? names[index];
++                }
++                summary.Participants = string.Join("; ", names);
++            }
++
++            return result;
++        }
++
++        public async Task<ServiceResult<MailConversationDto>> GetMailConversationAsync(Guid id, MailConversationFilterOptions filters, CancellationToken cancellationToken)
++        {
++            if (id == Guid.Empty || !ValidMailPagination(filters) || !MailFolderNames.IsMailboxFolder(filters.Folder))
++                return new(ServiceErrorCode.InvalidRequest, "Invalid conversation, folder or pagination.");
++
++            ServiceResult<User> agent = await GetMailAgentAsync();
++            if (agent.HasError)
++                return new(agent);
++
++            if (_emailService is null)
++                return new(ServiceErrorCode.NotImplemented, "Email reading is not configured.");
++
++            ServiceResult<MailConversationDto> result = await _emailService.GetMailConversationAsync(
++                agent.Value!.LegacyID!.Value,
++                id,
++                filters,
++                cancellationToken);
++            if (result.HasError || _mailRecipientService is null)
++                return result;
++
++            User user = agent.Value!;
++            Dictionary<string, MailRecipientDto?> resolvedAddresses = new(StringComparer.OrdinalIgnoreCase);
++            foreach (MailMessageDto message in result.Value!.Messages.Value!)
++                await ResolveMailParticipantsAsync(message.Participants, user, resolvedAddresses, cancellationToken);
++
++            return result;
++        }
++
++        private async Task ResolveMailParticipantsAsync(IEnumerable<MailParticipantDto> participants, User user, Dictionary<string, MailRecipientDto?> resolvedAddresses, CancellationToken cancellationToken)
++        {
++            foreach (MailParticipantDto participant in participants)
++            {
++                if (participant.IsSelf && participant.Role == MAIL_SENDER_ROLE)
++                {
++                    participant.RecipientType = "Agent";
++                    participant.RecipientId = user.ID;
++                    participant.Name = user.DisplayName;
++                    continue;
++                }
++
++                if (participant.RecipientId is not > 0 && !string.IsNullOrWhiteSpace(participant.Address))
++                {
++                    MailRecipientDto? recipient = await ResolveMailParticipantAsync(participant.Address, resolvedAddresses, cancellationToken);
++                    if (recipient is null && participant.LegacyRecipientId is > 0 && participant.RecipientType is "Customer" or "Agent")
++                        recipient = await _mailRecipientService!.ResolveConversationRecipientAsync(participant.RecipientType, participant.LegacyRecipientId.Value, participant.Address, cancellationToken);
++
++                    participant.RecipientId = recipient?.RecipientId;
++                    participant.RecipientType = recipient?.RecipientType;
++                    participant.Name = recipient?.DisplayName ?? participant.Name;
++                    participant.Address = recipient?.Address ?? participant.Address;
++                }
++
++                participant.IsSelf = participant.RecipientType == "Agent" && participant.RecipientId == user.ID;
++            }
++        }
++
++        private async Task<MailRecipientDto?> ResolveMailParticipantAsync(string participant, Dictionary<string, MailRecipientDto?> resolvedAddresses, CancellationToken cancellationToken)
++        {
++            if (!MailAddress.TryCreate(participant, out MailAddress? address))
++                return null;
++            if (!resolvedAddresses.TryGetValue(address.Address, out MailRecipientDto? recipient))
++            {
++                recipient = await _mailRecipientService!.ResolveRecipientByAddressAsync(address.Address, cancellationToken);
++                resolvedAddresses.Add(address.Address, recipient);
++            }
++            return recipient;
++        }
++
++        public async Task<ServiceResult> SetMailConversationFolderAsync(Guid conversationId, string? folder, CancellationToken cancellationToken)
++        {
++            if (conversationId == Guid.Empty || folder is not (MailFolderNames.INBOX or MailFolderNames.ARCHIVED or MailFolderNames.JUNK or MailFolderNames.DELETED or MailFolderNames.DEFAULT))
++                return new(ServiceErrorCode.InvalidRequest, "Invalid conversation or destination folder.");
++
++            ServiceResult<User> agent = await GetMailAgentAsync();
++            if (agent.HasError)
++                return agent;
++
++            if (_legacyMailRelationRepository is null)
++                return new(ServiceErrorCode.NotImplemented, "Mail relation storage is not configured.");
++
++            string? placement = folder == MailFolderNames.DEFAULT ? null : folder;
++            bool saved = await _legacyMailRelationRepository.SetFolderAsync(agent.Value!.LegacyID!.Value, conversationId, placement, cancellationToken);
++            return saved ? ServiceResult.Success : new(ServiceErrorCode.NotFound, "Conversation was not found.");
++        }
++
++        public async Task<ServiceResult> SetMailSeenAsync(Guid conversationId, long? messageId, bool isSeen, CancellationToken cancellationToken)
++        {
++            if (conversationId == Guid.Empty || messageId <= 0 || (!isSeen && !messageId.HasValue))
++                return new(ServiceErrorCode.InvalidRequest, "Invalid conversation or message.");
++
++            ServiceResult<User> agent = await GetMailAgentAsync();
++            if (agent.HasError)
++                return agent;
++
++            if (_legacyMailRelationRepository is null)
++                return new(ServiceErrorCode.NotImplemented, "Mail relation storage is not configured.");
++
++            if (!isSeen)
++            {
++                if (_emailService is null)
++                    return new(ServiceErrorCode.NotImplemented, "Email reading is not configured.");
++                const int PAGE_SIZE = 10;
++                MailConversationFilterOptions filter = new() { Folder = MailFolderNames.INBOX, Page = 1, Max = PAGE_SIZE };
++                while (true)
++                {
++                    ServiceResult<MailConversationDto> history = await _emailService.GetMailConversationAsync(agent.Value!.LegacyID!.Value, conversationId, filter, cancellationToken);
++                    if (history.HasError)
++                        return new(history.ErrorCode, history.Message);
++
++                    PaginatedResult<MailMessageDto> messages = history.Value!.Messages;
++                    MailMessageDto? latestReceived = messages.Value?.FirstOrDefault(message => message.CanMarkUnread);
++                    if (latestReceived?.Id == messageId)
++                        break;
++                    if (latestReceived is not null || messages.Value is not { Count: > 0 } || (long)filter.Page * PAGE_SIZE >= messages.TotalCount)
++                        return new(ServiceErrorCode.InvalidRequest, "Only the latest received message in an Inbox conversation can be marked unread.");
++                    filter.Page++;
++                }
++            }
++            bool saved = await _legacyMailRelationRepository.SetSeenAsync(agent.Value!.LegacyID!.Value, conversationId, messageId, isSeen, cancellationToken);
++            return saved ? ServiceResult.Success : new(ServiceErrorCode.NotFound, "Message was not found.");
++        }
++
++        private async Task<ServiceResult<User>> GetMailAgentAsync()
++        {
++            if (!_userProvider.UserId.HasValue)
++                return new(ServiceErrorCode.Unauthorized, "The authenticated user could not be resolved.");
++
++            User? user = await _userRepository.GetAsync(_userProvider.UserId.Value, false);
++            if (user is null || user.Type != UserType.Agent || user.LegacyID is not > 0)
++                return new(ServiceErrorCode.Forbidden, "The authenticated user has no legacy Agent mailbox.");
++
++            return user;
++        }
++
++        private static bool ValidMailPagination(QueryOptions filters)
++        {
++            int pageSize = filters.Max ?? 10;
++            return pageSize >= MINIMUM_PAGE_SIZE
++                && pageSize <= MAXIMUM_MAIL_PAGE_SIZE
++                && filters.Page <= int.MaxValue / pageSize;
++        }
++
+@@ -354,5 +719 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-        public async Task<ServiceResult<CommunicationDto>> GetMessageAsync(
+-            CommunicationType communicationType,
+-            int messageId,
+-            CommunicationStatusType status,
+-            CancellationToken cancellationToken = default)
++        public async Task<ServiceResult<CommunicationDto>> GetMessageAsync(CommunicationType communicationType, int messageId, CommunicationStatusType status, CancellationToken cancellationToken = default)
+@@ -534,9 +895,5 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-                CommunicationAttemptDto attempt = new CommunicationAttemptDto
+-                {
+-                    CommunicationType = setting.CommunicationType,
+-                    Source = setting.Source,
+-                    Priority = setting.Priority,
+-                    Succeeded = !sendResult.HasError,
+-                    ErrorCode = sendResult.HasError ? sendResult.ErrorCode.ToString() : null,
+-                    Message = sendResult.Message
+-                };
++                CommunicationAttemptDto attempt = CreateAttempt(
++                    setting.CommunicationType,
++                    setting.Source,
++                    setting.Priority,
++                    sendResult);
+@@ -544,0 +902,12 @@ namespace IMSv3.Application.Services.Domain.Implementations
++                if (sendResult.ErrorCode == ServiceErrorCode.PartialExternalDelivery)
++                {
++                    await DeleteSentDraftAsync(persistedDraft);
++                    Logger.LogWarning(
++                        "Communication for customer {CustomerId} was partially delivered through {CommunicationType}. Failed recipients: {FailedRecipients}",
++                        customerId,
++                        setting.CommunicationType,
++                        attempt.FailedRecipients);
++                    MarkPartialDelivery(dispatchResult, attempt);
++                    return dispatchResult;
++                }
++
+@@ -548 +917 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-                if (sendResult.ErrorCode is ServiceErrorCode.PartialExternalDelivery or ServiceErrorCode.UnknownExternalDelivery or ServiceErrorCode.IdentityNotFound)
++                if (sendResult.ErrorCode is ServiceErrorCode.UnknownExternalDelivery or ServiceErrorCode.IdentityNotFound)
+@@ -556,0 +926,22 @@ namespace IMSv3.Application.Services.Domain.Implementations
++        private static CommunicationAttemptDto CreateAttempt(CommunicationType communicationType, string source, int priority, ServiceResult result)
++        {
++            return new CommunicationAttemptDto
++            {
++                CommunicationType = communicationType,
++                Source = source,
++                Priority = priority,
++                Succeeded = !result.HasError,
++                ErrorCode = result.HasError ? result.ErrorCode.ToString() : null,
++                Message = result.Message,
++                FailedRecipients = (result as EmailDeliveryResult)?.FailedRecipients ?? []
++            };
++        }
++
++        private static void MarkPartialDelivery(CommunicationDispatchDto dispatchResult, CommunicationAttemptDto attempt)
++        {
++            dispatchResult.SuccessfulType = attempt.CommunicationType;
++            dispatchResult.DeliveryStatus = CommunicationDispatchDto.PARTIAL_DELIVERY_STATUS;
++            dispatchResult.Warning = attempt.Message;
++            dispatchResult.FailedRecipients = attempt.FailedRecipients.ToList();
++        }
++
+diff --git a/IMSv3.Application/Services/Domain/Implementations/CommunicationSettingsService.cs b/IMSv3.Application/Services/Domain/Implementations/CommunicationSettingsService.cs
+index c779c641..77ba8073 100644
+--- a/IMSv3.Application/Services/Domain/Implementations/CommunicationSettingsService.cs
++++ b/IMSv3.Application/Services/Domain/Implementations/CommunicationSettingsService.cs
+@@ -6 +6 @@ using IMSv3.Application.Utilities;
+-using IMSv3.Domain.Entities;
++using IMSv3.Domain.AntiCorruption.Entities;
+@@ -19 +19 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-        private readonly ICompanyConfigRepository _companyConfigRepository;
++        private readonly IFirmaConfigRepository _firmaConfigRepository;
+@@ -30 +30 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-            ICompanyConfigRepository companyConfigRepository,
++            IFirmaConfigRepository firmaConfigRepository,
+@@ -39 +39 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-            _companyConfigRepository = companyConfigRepository;
++            _firmaConfigRepository = firmaConfigRepository;
+@@ -54 +54 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-            CompanyConfig setup = await _companyConfigRepository.GetCurrentAsync();
++            FirmaConfig setup = await _firmaConfigRepository.GetCurrentAsync();
+diff --git a/IMSv3.Application/Services/Domain/Implementations/UserCommunicationSettingsService.cs b/IMSv3.Application/Services/Domain/Implementations/UserCommunicationSettingsService.cs
+index c226af0b..c405dd8b 100644
+--- a/IMSv3.Application/Services/Domain/Implementations/UserCommunicationSettingsService.cs
++++ b/IMSv3.Application/Services/Domain/Implementations/UserCommunicationSettingsService.cs
+@@ -5 +5 @@ using IMSv3.Application.Utilities;
+-using IMSv3.Domain.Entities;
++using IMSv3.Domain.AntiCorruption.Entities;
+@@ -15 +15 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-        private readonly ICompanyConfigRepository _companyConfigRepository;
++        private readonly IFirmaConfigRepository _firmaConfigRepository;
+@@ -21 +21 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-            ICompanyConfigRepository companyConfigRepository, IUserProvider userProvider,
++            IFirmaConfigRepository firmaConfigRepository, IUserProvider userProvider,
+@@ -25 +25 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-            _companyConfigRepository = companyConfigRepository;
++            _firmaConfigRepository = firmaConfigRepository;
+@@ -37 +37 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-            CompanyConfig company = await _companyConfigRepository.GetCurrentAsync(cancellationToken);
++            FirmaConfig company = await _firmaConfigRepository.GetCurrentAsync(cancellationToken);
+@@ -74 +74 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-            CompanyConfig company = await _companyConfigRepository.GetCurrentAsync(cancellationToken);
++            FirmaConfig company = await _firmaConfigRepository.GetCurrentAsync(cancellationToken);
+@@ -83 +83 @@ namespace IMSv3.Application.Services.Domain.Implementations
+-            CompanyConfig company, string companyName)
++            FirmaConfig company, string companyName)
+diff --git a/IMSv3.Application/Services/Domain/Interfaces/ICommunicationService.cs b/IMSv3.Application/Services/Domain/Interfaces/ICommunicationService.cs
+index 08d76749..8d64a30a 100644
+--- a/IMSv3.Application/Services/Domain/Interfaces/ICommunicationService.cs
++++ b/IMSv3.Application/Services/Domain/Interfaces/ICommunicationService.cs
+@@ -3,0 +4 @@ using IMSv3.Domain.Entities.Communications;
++using IMSv3.Domain.Filtering.Communications;
+@@ -8,0 +10,5 @@ namespace IMSv3.Application.Services.Domain.Interfaces
++        Task<ServiceResult<CommunicationDispatchDto>> Send(RoutedCommunicationDto request, CancellationToken cancellationToken = default);
++        Task<PaginatedResult<MailConversationSummaryDto>> GetMailboxAsync(MailboxFilterOptions filters, CancellationToken cancellationToken);
++        Task<ServiceResult> SetMailSeenAsync(Guid conversationId, long? messageId, bool isSeen, CancellationToken cancellationToken);
++        Task<ServiceResult> SetMailConversationFolderAsync(Guid conversationId, string? folder, CancellationToken cancellationToken);
++        Task<ServiceResult<MailConversationDto>> GetMailConversationAsync(Guid id, MailConversationFilterOptions filters, CancellationToken cancellationToken);
+diff --git a/IMSv3.Application/Services/Integrations/Interfaces/IEmailService.cs b/IMSv3.Application/Services/Integrations/Interfaces/IEmailService.cs
+index 57e0c700..21a32930 100644
+--- a/IMSv3.Application/Services/Integrations/Interfaces/IEmailService.cs
++++ b/IMSv3.Application/Services/Integrations/Interfaces/IEmailService.cs
+@@ -4,0 +5 @@ using IMSv3.Application.Utilities;
++using IMSv3.Domain.Filtering.Communications;
+@@ -13,0 +15,2 @@ namespace IMSv3.Application.Services.Integrations.Interfaces
++        Task<PaginatedResult<MailConversationSummaryDto>> GetMailConversationsAsync(int agentId, MailboxFilterOptions filters, CancellationToken cancellationToken = default);
++        Task<ServiceResult<MailConversationDto>> GetMailConversationAsync(int agentId, Guid conversationId, MailConversationFilterOptions filters, CancellationToken cancellationToken = default);
+diff --git a/IMSv3.Application/Utilities/MessageHtml.cs b/IMSv3.Application/Utilities/MessageHtml.cs
+index 02e094a2..51b0f036 100644
+--- a/IMSv3.Application/Utilities/MessageHtml.cs
++++ b/IMSv3.Application/Utilities/MessageHtml.cs
+@@ -1,0 +2 @@ using System.Net;
++using IMSv3.Application.Utilities.ProductInformation;
+@@ -8 +9 @@ namespace IMSv3.Application.Utilities
+-        private static readonly TimeSpan REGEX_TIMEOUT = TimeSpan.FromSeconds(1);
++        private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
+@@ -12,2 +13,2 @@ namespace IMSv3.Application.Utilities
+-            string content = Regex.Replace(html ?? string.Empty, @"<(script|style)\b[^>]*>.*?</\1\s*>", string.Empty, RegexOptions.IgnoreCase | RegexOptions.Singleline, REGEX_TIMEOUT);
+-            if (Regex.IsMatch(content, @"<img\b", RegexOptions.IgnoreCase, REGEX_TIMEOUT))
++            string content = RemoveScriptsAndStyles(html);
++            if (Regex.IsMatch(content, @"<img\b", RegexOptions.IgnoreCase, RegexTimeout))
+@@ -15 +16 @@ namespace IMSv3.Application.Utilities
+-            string text = WebUtility.HtmlDecode(Regex.Replace(content, "<[^>]*>", string.Empty, RegexOptions.None, REGEX_TIMEOUT));
++            string text = WebUtility.HtmlDecode(Regex.Replace(content, "<[^>]*>", string.Empty, RegexOptions.None, RegexTimeout));
+@@ -17,0 +19,286 @@ namespace IMSv3.Application.Utilities
++
++        private static string RemoveScriptsAndStyles(string? html)
++        {
++            return Regex.Replace(
++                html ?? string.Empty,
++                @"<(script|style)\b[^>]*>.*?</\1\s*>",
++                string.Empty,
++                RegexOptions.IgnoreCase | RegexOptions.Singleline,
++                RegexTimeout);
++        }
++
++        private const string STRIP_SCRIPT_AND_STYLE_PATTERN = @"<\s*(script|style)[^>]*>.*?<\s*/\s*\1\s*>";
++        private const string STRIP_HTML_COMMENTS_PATTERN = @"<!--.*?-->";
++        private const string HTML_TAG_PATTERN = @"<[^>]+>";
++        private const string HTML_TAG_WITH_ATTRIBUTES_PATTERN = @"^<\s*(/?)\s*([a-z0-9]+)([^>]*)>";
++        private const string ATTRIBUTE_PATTERN = @"([a-zA-Z0-9\-\:]+)\s*=\s*(\""[^\""]*\""|'[^']*'|[^\s>]+)";
++
++        private const string EVENT_ATTRIBUTE_PREFIX = "on";
++        private const string STYLE_ATTRIBUTE = "style";
++        private const string FONT_FACE_ATTRIBUTE = "face";
++        private const string FONT_SIZE_ATTRIBUTE = "size";
++        private const string COLOR_NAME = "color";
++        private const string ALIGN_ATTRIBUTE = "align";
++        private const string HREF_ATTRIBUTE = "href";
++        private const string SRC_ATTRIBUTE = "src";
++        private const string TARGET_ATTRIBUTE = "target";
++        private const string TITLE_ATTRIBUTE = "title";
++        private const string REL_ATTRIBUTE = "rel";
++        private const string COLSPAN_ATTRIBUTE = "colspan";
++        private const string ROWSPAN_ATTRIBUTE = "rowspan";
++        private const string FONT_FAMILY_PROPERTY = "font-family";
++        private const string FONT_SIZE_PROPERTY = "font-size";
++        private const string FONT_WEIGHT_PROPERTY = "font-weight";
++        private const string FONT_STYLE_PROPERTY = "font-style";
++        private const string TEXT_DECORATION_PROPERTY = "text-decoration";
++        private const string TEXT_DECORATION_LINE_PROPERTY = "text-decoration-line";
++        private const string TEXT_ALIGN_PROPERTY = "text-align";
++        private const string BACKGROUND_COLOR_PROPERTY = "background-color";
++        private const string ALIGN_LEFT = "left";
++        private const string ALIGN_CENTER = "center";
++        private const string ALIGN_RIGHT = "right";
++        private const string BOLD_VALUE = "bold";
++        private const string NORMAL_VALUE = "normal";
++        private const string ITALIC_VALUE = "italic";
++        private const string NUMERIC_NORMAL_FONT_WEIGHT = "400";
++        private const string NUMERIC_BOLD_FONT_WEIGHT = "700";
++        private const string TEXT_DECORATION_NONE = "none";
++        private const string TEXT_DECORATION_UNDERLINE = "underline";
++        private const string TEXT_DECORATION_LINE_THROUGH = "line-through";
++        private const string TEXT_DECORATION_UNDERLINE_LINE_THROUGH = "underline line-through";
++        private const char STYLE_DECLARATION_SEPARATOR = ';';
++        private const char STYLE_PROPERTY_SEPARATOR = ':';
++        private const char FONT_FAMILY_SEPARATOR = ',';
++        private const char SINGLE_QUOTE = '\'';
++        private const char DOUBLE_QUOTE = '"';
++        private const char SPACE_CHARACTER = ' ';
++        private const string HTML_ATTRIBUTE_SEPARATOR = " ";
++        private const string STYLE_DECLARATION_JOIN_SEPARATOR = "; ";
++        private const string FRAGMENT_URL_PREFIX = "#";
++        private const string RELATIVE_URL_PREFIX = "/";
++        private const string TELEPHONE_URI_SCHEME = "tel";
++        private const string BLANK_TARGET = "_blank";
++        private const string SELF_TARGET = "_self";
++        private const string PARENT_TARGET = "_parent";
++        private const string TOP_TARGET = "_top";
++        private const string COLOR_PATTERN = @"^(#[0-9a-fA-F]{3,8}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|transparent|black|white|red|blue|green|yellow)$";
++        private const string FONT_SIZE_PATTERN = @"^(\.75|0.75|\.875|0.875|1|1.125|1.5|2|3)rem$|^(9|10|12|14|18|24|36)px$";
++        private const string LEGACY_FONT_SIZE_PATTERN = "^[1-7]$";
++
++        public static string Sanitize(string html, bool allowInlineImages = false)
++        {
++            if (string.IsNullOrWhiteSpace(html))
++                return string.Empty;
++
++            string result = Regex.Replace(
++                html,
++                STRIP_SCRIPT_AND_STYLE_PATTERN,
++                string.Empty,
++                RegexOptions.IgnoreCase | RegexOptions.Singleline);
++            result = Regex.Replace(result, STRIP_HTML_COMMENTS_PATTERN, string.Empty, RegexOptions.Singleline);
++            result = Regex.Replace(
++                result,
++                HTML_TAG_PATTERN,
++                match => SanitizeTag(match.Value, allowInlineImages),
++                RegexOptions.Singleline);
++
++            return result;
++        }
++
++        private static string SanitizeTag(string tag, bool allowInlineImages)
++        {
++            Match match = Regex.Match(tag, HTML_TAG_WITH_ATTRIBUTES_PATTERN, RegexOptions.IgnoreCase | RegexOptions.Singleline);
++            if (!match.Success)
++                return string.Empty;
++
++            bool isClosing = !string.IsNullOrWhiteSpace(match.Groups[1].Value);
++            string tagName = match.Groups[2].Value.ToLowerInvariant();
++            string attrs = match.Groups[3].Value;
++
++            if (!AllowedTags.Contains(tagName) && !(allowInlineImages && tagName == "img"))
++                return string.Empty;
++
++            if (isClosing)
++                return $"</{tagName}>";
++
++            string sanitizedAttrs = SanitizeAttributes(attrs, allowInlineImages && tagName == "img");
++            return $"<{tagName}{sanitizedAttrs}>";
++        }
++
++        private static string SanitizeAttributes(string attrs, bool allowInlineImages)
++        {
++            if (string.IsNullOrWhiteSpace(attrs))
++                return string.Empty;
++
++            List<string> result = new();
++            MatchCollection attrMatches = Regex.Matches(attrs, ATTRIBUTE_PATTERN, RegexOptions.Singleline);
++
++            foreach (Match attrMatch in attrMatches)
++            {
++                string name = attrMatch.Groups[1].Value.ToLowerInvariant();
++                string rawValue = attrMatch.Groups[2].Value.Trim();
++
++                if (name.StartsWith(EVENT_ATTRIBUTE_PREFIX, StringComparison.Ordinal))
++                    continue;
++
++                if (!AllowedAttributes.Contains(name) && !(allowInlineImages && name is "src" or "alt" or "width" or "height"))
++                    continue;
++
++                string value = WebUtility.HtmlDecode(UnwrapQuotes(rawValue));
++
++                if (name == STYLE_ATTRIBUTE)
++                {
++                    value = SanitizeStyle(value);
++                    if (value.Length == 0)
++                        continue;
++                }
++                if (name == FONT_FACE_ATTRIBUTE && !IsSafeFont(value))
++                    continue;
++                if (name == FONT_SIZE_ATTRIBUTE && !Regex.IsMatch(value, LEGACY_FONT_SIZE_PATTERN))
++                    continue;
++                if (name == COLOR_NAME && !IsSafeColor(value))
++                    continue;
++                if (name == ALIGN_ATTRIBUTE && value is not ALIGN_LEFT and not ALIGN_CENTER and not ALIGN_RIGHT)
++                    continue;
++
++                if (name == SRC_ATTRIBUTE)
++                {
++                    if (!allowInlineImages
++                        || value.Length > 8 * 1024 * 1024
++                        || !Regex.IsMatch(
++                            value,
++                            @"\Adata:image/(png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+\z",
++                            RegexOptions.IgnoreCase,
++                            RegexTimeout))
++                        continue;
++                }
++                else if (name == HREF_ATTRIBUTE && !IsSafeUrl(value))
++                    continue;
++
++                if (name == TARGET_ATTRIBUTE && !IsSafeTarget(value))
++                    continue;
++                value = WebUtility.HtmlEncode(value);
++                result.Add($"{name}=\"{value}\"");
++            }
++
++            if (result.Count == 0)
++                return string.Empty;
++
++            return HTML_ATTRIBUTE_SEPARATOR + string.Join(HTML_ATTRIBUTE_SEPARATOR, result);
++        }
++
++        private static bool IsSafeFont(string value)
++        {
++            string family = value.Split(FONT_FAMILY_SEPARATOR)[0].Trim().Trim(SINGLE_QUOTE, DOUBLE_QUOTE).ToLowerInvariant();
++            return (family is FontFamilyConstants.ARIAL
++                or FontFamilyConstants.CALIBRI
++                or FontFamilyConstants.GEORGIA
++                or FontFamilyConstants.TIMES_NEW_ROMAN
++                or FontFamilyConstants.VERDANA
++                or FontFamilyConstants.COURIER_NEW)
++                && value.All(
++                    character => char.IsAsciiLetter(character)
++                    || character is SPACE_CHARACTER or FONT_FAMILY_SEPARATOR or SINGLE_QUOTE or DOUBLE_QUOTE);
++        }
++
++        private static bool IsSafeColor(string value)
++        {
++            return Regex.IsMatch(value, COLOR_PATTERN);
++        }
++
++        private static string SanitizeStyle(string style)
++        {
++            List<string> result = new();
++            foreach (string declaration in style.Split(STYLE_DECLARATION_SEPARATOR))
++            {
++                string[] parts = declaration.Split(STYLE_PROPERTY_SEPARATOR, 2);
++                if (parts.Length != 2)
++                    continue;
++                string name = parts[0].Trim().ToLowerInvariant();
++                string value = parts[1].Trim();
++                bool allowed = name switch
++                {
++                    FONT_FAMILY_PROPERTY => IsSafeFont(value),
++                    FONT_SIZE_PROPERTY => Regex.IsMatch(value, FONT_SIZE_PATTERN),
++                    FONT_WEIGHT_PROPERTY => value is BOLD_VALUE or NORMAL_VALUE or NUMERIC_NORMAL_FONT_WEIGHT or NUMERIC_BOLD_FONT_WEIGHT,
++                    FONT_STYLE_PROPERTY => value is ITALIC_VALUE or NORMAL_VALUE,
++                    TEXT_DECORATION_PROPERTY or TEXT_DECORATION_LINE_PROPERTY => value is TEXT_DECORATION_NONE
++                        or TEXT_DECORATION_UNDERLINE
++                        or TEXT_DECORATION_LINE_THROUGH
++                        or TEXT_DECORATION_UNDERLINE_LINE_THROUGH,
++                    TEXT_ALIGN_PROPERTY => value is ALIGN_LEFT or ALIGN_CENTER or ALIGN_RIGHT,
++                    COLOR_NAME or BACKGROUND_COLOR_PROPERTY => IsSafeColor(value),
++                    _ => false
++                };
++                if (allowed)
++                    result.Add($"{name}{STYLE_PROPERTY_SEPARATOR}{SPACE_CHARACTER}{value}");
++            }
++            return string.Join(STYLE_DECLARATION_JOIN_SEPARATOR, result);
++        }
++
++        private static string UnwrapQuotes(string value)
++        {
++            if (value.Length >= 2)
++            {
++                if ((value[0] == DOUBLE_QUOTE && value[^1] == DOUBLE_QUOTE) ||
++                    (value[0] == SINGLE_QUOTE && value[^1] == SINGLE_QUOTE))
++                    return value[1..^1];
++            }
++
++            return value;
++        }
++
++        private static bool IsSafeUrl(string value)
++        {
++            if (string.IsNullOrWhiteSpace(value))
++                return false;
++
++            string trimmed = value.Trim();
++
++            if (trimmed.StartsWith(FRAGMENT_URL_PREFIX, StringComparison.Ordinal)
++                || trimmed.StartsWith(RELATIVE_URL_PREFIX, StringComparison.Ordinal))
++                return true;
++
++            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri))
++                return false;
++
++            return uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
++                || uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
++                || uri.Scheme.Equals(Uri.UriSchemeMailto, StringComparison.OrdinalIgnoreCase)
++                || uri.Scheme.Equals(TELEPHONE_URI_SCHEME, StringComparison.OrdinalIgnoreCase);
++        }
++
++        private static bool IsSafeTarget(string value)
++        {
++            if (string.IsNullOrWhiteSpace(value))
++                return false;
++
++            string trimmed = value.Trim().ToLowerInvariant();
++            return trimmed is BLANK_TARGET or SELF_TARGET or PARENT_TARGET or TOP_TARGET;
++        }
++
++        private static readonly HashSet<string> AllowedTags = new(StringComparer.OrdinalIgnoreCase)
++        {
++            "p","br","strong","b","em","i","u","s","strike","font",
++            "ul","ol","li",
++            "h1","h2","h3","h4","h5","h6",
++            "blockquote","code","pre","span","div",
++            "table","thead","tbody","tr","th","td",
++            "hr","a"
++        };
++
++        private static readonly HashSet<string> AllowedAttributes = new(StringComparer.OrdinalIgnoreCase)
++        {
++            HREF_ATTRIBUTE, TITLE_ATTRIBUTE, TARGET_ATTRIBUTE, REL_ATTRIBUTE,
++            COLSPAN_ATTRIBUTE, ROWSPAN_ATTRIBUTE, STYLE_ATTRIBUTE,
++            FONT_FACE_ATTRIBUTE, FONT_SIZE_ATTRIBUTE, COLOR_NAME, ALIGN_ATTRIBUTE
++        };
++
++        public static string ToPlainText(string? html)
++        {
++            string content = RemoveScriptsAndStyles(html);
++            string lines = Regex.Replace(content, @"<(br|/p|/div|/li)\b[^>]*>", "\n", RegexOptions.IgnoreCase, RegexTimeout);
++            string text = WebUtility.HtmlDecode(
++                Regex.Replace(lines, "<[^>]+>", string.Empty, RegexOptions.None, RegexTimeout)).Replace('\u00a0', ' ');
++            return Regex.Replace(text, @"[ \t]*\r?\n[ \t]*", "\n", RegexOptions.None, RegexTimeout).Trim();
++        }
+diff --git a/IMSv3.Application/Utilities/ProductInformation/ProductInformationContentBlockUtility.cs b/IMSv3.Application/Utilities/ProductInformation/ProductInformationContentBlockUtility.cs
+index 3a526efd..0019f314 100644
+--- a/IMSv3.Application/Utilities/ProductInformation/ProductInformationContentBlockUtility.cs
++++ b/IMSv3.Application/Utilities/ProductInformation/ProductInformationContentBlockUtility.cs
+@@ -4 +3,0 @@ using IMSv3.Domain.Validation;
+-using System.Net;
+@@ -7 +5,0 @@ using System.Text.Json.Serialization;
+-using System.Text.RegularExpressions;
+@@ -25,58 +22,0 @@ namespace IMSv3.Application.Utilities.ProductInformation
+-        private const string STRIP_SCRIPT_AND_STYLE_PATTERN = @"<\s*(script|style)[^>]*>.*?<\s*/\s*\1\s*>";
+-        private const string STRIP_HTML_COMMENTS_PATTERN = @"<!--.*?-->";
+-        private const string HTML_TAG_PATTERN = @"<[^>]+>";
+-        private const string HTML_TAG_WITH_ATTRIBUTES_PATTERN = @"^<\s*(/?)\s*([a-z0-9]+)([^>]*)>";
+-        private const string ATTRIBUTE_PATTERN = @"([a-zA-Z0-9\-\:]+)\s*=\s*(\""[^\""]*\""|'[^']*'|[^\s>]+)";
+-
+-        private const string EVENT_ATTRIBUTE_PREFIX = "on";
+-        private const string STYLE_ATTRIBUTE = "style";
+-        private const string FONT_FACE_ATTRIBUTE = "face";
+-        private const string FONT_SIZE_ATTRIBUTE = "size";
+-        private const string COLOR_NAME = "color";
+-        private const string ALIGN_ATTRIBUTE = "align";
+-        private const string HREF_ATTRIBUTE = "href";
+-        private const string SRC_ATTRIBUTE = "src";
+-        private const string TARGET_ATTRIBUTE = "target";
+-        private const string TITLE_ATTRIBUTE = "title";
+-        private const string REL_ATTRIBUTE = "rel";
+-        private const string COLSPAN_ATTRIBUTE = "colspan";
+-        private const string ROWSPAN_ATTRIBUTE = "rowspan";
+-        private const string FONT_FAMILY_PROPERTY = "font-family";
+-        private const string FONT_SIZE_PROPERTY = "font-size";
+-        private const string FONT_WEIGHT_PROPERTY = "font-weight";
+-        private const string FONT_STYLE_PROPERTY = "font-style";
+-        private const string TEXT_DECORATION_PROPERTY = "text-decoration";
+-        private const string TEXT_DECORATION_LINE_PROPERTY = "text-decoration-line";
+-        private const string TEXT_ALIGN_PROPERTY = "text-align";
+-        private const string BACKGROUND_COLOR_PROPERTY = "background-color";
+-        private const string ALIGN_LEFT = "left";
+-        private const string ALIGN_CENTER = "center";
+-        private const string ALIGN_RIGHT = "right";
+-        private const string BOLD_VALUE = "bold";
+-        private const string NORMAL_VALUE = "normal";
+-        private const string ITALIC_VALUE = "italic";
+-        private const string NUMERIC_NORMAL_FONT_WEIGHT = "400";
+-        private const string NUMERIC_BOLD_FONT_WEIGHT = "700";
+-        private const string TEXT_DECORATION_NONE = "none";
+-        private const string TEXT_DECORATION_UNDERLINE = "underline";
+-        private const string TEXT_DECORATION_LINE_THROUGH = "line-through";
+-        private const string TEXT_DECORATION_UNDERLINE_LINE_THROUGH = "underline line-through";
+-        private const char STYLE_DECLARATION_SEPARATOR = ';';
+-        private const char STYLE_PROPERTY_SEPARATOR = ':';
+-        private const char FONT_FAMILY_SEPARATOR = ',';
+-        private const char SINGLE_QUOTE = '\'';
+-        private const char DOUBLE_QUOTE = '"';
+-        private const char SPACE_CHARACTER = ' ';
+-        private const string HTML_ATTRIBUTE_SEPARATOR = " ";
+-        private const string STYLE_DECLARATION_JOIN_SEPARATOR = "; ";
+-        private const string FRAGMENT_URL_PREFIX = "#";
+-        private const string RELATIVE_URL_PREFIX = "/";
+-        private const string TELEPHONE_URI_SCHEME = "tel";
+-        private const string BLANK_TARGET = "_blank";
+-        private const string SELF_TARGET = "_self";
+-        private const string PARENT_TARGET = "_parent";
+-        private const string TOP_TARGET = "_top";
+-        private const string COLOR_PATTERN = @"^(#[0-9a-fA-F]{3,8}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|transparent|black|white|red|blue|green|yellow)$";
+-        private const string FONT_SIZE_PATTERN = @"^(\.75|0.75|\.875|0.875|1|1.125|1.5|2|3)rem$|^(9|10|12|14|18|24|36)px$";
+-        private const string LEGACY_FONT_SIZE_PATTERN = "^[1-7]$";
+-
+@@ -170 +110 @@ namespace IMSv3.Application.Utilities.ProductInformation
+-                            block.RichText.Html = SanitizeHtml(block.RichText.Html);
++                            block.RichText.Html = MessageHtml.Sanitize(block.RichText.Html);
+@@ -486,171 +425,0 @@ namespace IMSv3.Application.Utilities.ProductInformation
+-        private static string SanitizeHtml(string html)
+-        {
+-            if (string.IsNullOrWhiteSpace(html))
+-                return string.Empty;
+-
+-            var result = Regex.Replace(html, STRIP_SCRIPT_AND_STYLE_PATTERN, string.Empty, RegexOptions.IgnoreCase | RegexOptions.Singleline);
+-            result = Regex.Replace(result, STRIP_HTML_COMMENTS_PATTERN, string.Empty, RegexOptions.Singleline);
+-            result = Regex.Replace(result, HTML_TAG_PATTERN, match => SanitizeTag(match.Value), RegexOptions.Singleline);
+-
+-            return result;
+-        }
+-
+-        private static string SanitizeTag(string tag)
+-        {
+-            var match = Regex.Match(tag, HTML_TAG_WITH_ATTRIBUTES_PATTERN, RegexOptions.IgnoreCase | RegexOptions.Singleline);
+-            if (!match.Success)
+-                return string.Empty;
+-
+-            var isClosing = !string.IsNullOrWhiteSpace(match.Groups[1].Value);
+-            var tagName = match.Groups[2].Value.ToLowerInvariant();
+-            var attrs = match.Groups[3].Value;
+-
+-            if (!AllowedTags.Contains(tagName))
+-                return string.Empty;
+-
+-            if (isClosing)
+-                return $"</{tagName}>";
+-
+-            var sanitizedAttrs = SanitizeAttributes(attrs);
+-            return $"<{tagName}{sanitizedAttrs}>";
+-        }
+-
+-        private static string SanitizeAttributes(string attrs)
+-        {
+-            if (string.IsNullOrWhiteSpace(attrs))
+-                return string.Empty;
+-
+-            List<string> result = new();
+-            MatchCollection attrMatches = Regex.Matches(attrs, ATTRIBUTE_PATTERN, RegexOptions.Singleline);
+-
+-            foreach (Match attrMatch in attrMatches)
+-            {
+-                string name = attrMatch.Groups[1].Value.ToLowerInvariant();
+-                string rawValue = attrMatch.Groups[2].Value.Trim();
+-
+-                if (name.StartsWith(EVENT_ATTRIBUTE_PREFIX, StringComparison.Ordinal))
+-                    continue;
+-
+-                if (!AllowedAttributes.Contains(name))
+-                    continue;
+-
+-                string value = WebUtility.HtmlDecode(UnwrapQuotes(rawValue));
+-
+-                if (name == STYLE_ATTRIBUTE)
+-                {
+-                    value = SanitizeStyle(value);
+-                    if (value.Length == 0)
+-                        continue;
+-                }
+-                if (name == FONT_FACE_ATTRIBUTE && !IsSafeFont(value))
+-                    continue;
+-                if (name == FONT_SIZE_ATTRIBUTE && !Regex.IsMatch(value, LEGACY_FONT_SIZE_PATTERN))
+-                    continue;
+-                if (name == COLOR_NAME && !IsSafeColor(value))
+-                    continue;
+-                if (name == ALIGN_ATTRIBUTE && value is not ALIGN_LEFT and not ALIGN_CENTER and not ALIGN_RIGHT)
+-                    continue;
+-
+-                if ((name == HREF_ATTRIBUTE || name == SRC_ATTRIBUTE) && !IsSafeUrl(value))
+-                    continue;
+-
+-                if (name == TARGET_ATTRIBUTE && !IsSafeTarget(value))
+-                    continue;
+-
+-                value = WebUtility.HtmlEncode(value);
+-                result.Add($"{name}=\"{value}\"");
+-            }
+-
+-            if (result.Count == 0)
+-                return string.Empty;
+-
+-            return HTML_ATTRIBUTE_SEPARATOR + string.Join(HTML_ATTRIBUTE_SEPARATOR, result);
+-        }
+-
+-        private static bool IsSafeFont(string value)
+-        {
+-            string family = value.Split(FONT_FAMILY_SEPARATOR)[0].Trim().Trim(SINGLE_QUOTE, DOUBLE_QUOTE).ToLowerInvariant();
+-            return (family is FontFamilyConstants.ARIAL
+-                or FontFamilyConstants.CALIBRI
+-                or FontFamilyConstants.GEORGIA
+-                or FontFamilyConstants.TIMES_NEW_ROMAN
+-                or FontFamilyConstants.VERDANA
+-                or FontFamilyConstants.COURIER_NEW)
+-                && value.All(character => char.IsAsciiLetter(character) || character is SPACE_CHARACTER or FONT_FAMILY_SEPARATOR or SINGLE_QUOTE or DOUBLE_QUOTE);
+-        }
+-
+-        private static bool IsSafeColor(string value)
+-        {
+-            return Regex.IsMatch(value, COLOR_PATTERN);
+-        }
+-
+-        private static string SanitizeStyle(string style)
+-        {
+-            List<string> result = new();
+-            foreach (string declaration in style.Split(STYLE_DECLARATION_SEPARATOR))
+-            {
+-                string[] parts = declaration.Split(STYLE_PROPERTY_SEPARATOR, 2);
+-                if (parts.Length != 2)
+-                    continue;
+-                string name = parts[0].Trim().ToLowerInvariant();
+-                string value = parts[1].Trim();
+-                bool allowed = name switch
+-                {
+-                    FONT_FAMILY_PROPERTY => IsSafeFont(value),
+-                    FONT_SIZE_PROPERTY => Regex.IsMatch(value, FONT_SIZE_PATTERN),
+-                    FONT_WEIGHT_PROPERTY => value is BOLD_VALUE or NORMAL_VALUE or NUMERIC_NORMAL_FONT_WEIGHT or NUMERIC_BOLD_FONT_WEIGHT,
+-                    FONT_STYLE_PROPERTY => value is ITALIC_VALUE or NORMAL_VALUE,
+-                    TEXT_DECORATION_PROPERTY or TEXT_DECORATION_LINE_PROPERTY => value is TEXT_DECORATION_NONE
+-                        or TEXT_DECORATION_UNDERLINE
+-                        or TEXT_DECORATION_LINE_THROUGH
+-                        or TEXT_DECORATION_UNDERLINE_LINE_THROUGH,
+-                    TEXT_ALIGN_PROPERTY => value is ALIGN_LEFT or ALIGN_CENTER or ALIGN_RIGHT,
+-                    COLOR_NAME or BACKGROUND_COLOR_PROPERTY => IsSafeColor(value),
+-                    _ => false
+-                };
+-                if (allowed)
+-                    result.Add($"{name}{STYLE_PROPERTY_SEPARATOR}{SPACE_CHARACTER}{value}");
+-            }
+-            return string.Join(STYLE_DECLARATION_JOIN_SEPARATOR, result);
+-        }
+-
+-        private static string UnwrapQuotes(string value)
+-        {
+-            if (value.Length >= 2)
+-            {
+-                if ((value[0] == DOUBLE_QUOTE && value[^1] == DOUBLE_QUOTE) ||
+-                    (value[0] == SINGLE_QUOTE && value[^1] == SINGLE_QUOTE))
+-                    return value[1..^1];
+-            }
+-
+-            return value;
+-        }
+-
+-        private static bool IsSafeUrl(string value)
+-        {
+-            if (string.IsNullOrWhiteSpace(value))
+-                return false;
+-
+-            string trimmed = value.Trim();
+-
+-            if (trimmed.StartsWith(FRAGMENT_URL_PREFIX, StringComparison.Ordinal) || trimmed.StartsWith(RELATIVE_URL_PREFIX, StringComparison.Ordinal))
+-                return true;
+-
+-            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri))
+-                return false;
+-
+-            return uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+-                || uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+-                || uri.Scheme.Equals(Uri.UriSchemeMailto, StringComparison.OrdinalIgnoreCase)
+-                || uri.Scheme.Equals(TELEPHONE_URI_SCHEME, StringComparison.OrdinalIgnoreCase);
+-        }
+-
+-        private static bool IsSafeTarget(string value)
+-        {
+-            if (string.IsNullOrWhiteSpace(value))
+-                return false;
+-
+-            string trimmed = value.Trim().ToLowerInvariant();
+-            return trimmed is BLANK_TARGET or SELF_TARGET or PARENT_TARGET or TOP_TARGET;
+-        }
+-
+@@ -688,16 +456,0 @@ namespace IMSv3.Application.Utilities.ProductInformation
+-        private static readonly HashSet<string> AllowedTags = new(StringComparer.OrdinalIgnoreCase)
+-        {
+-            "p","br","strong","b","em","i","u","s","strike","font",
+-            "ul","ol","li",
+-            "h1","h2","h3","h4","h5","h6",
+-            "blockquote","code","pre","span","div",
+-            "table","thead","tbody","tr","th","td",
+-            "hr","a"
+-        };
+-
+-        private static readonly HashSet<string> AllowedAttributes = new(StringComparer.OrdinalIgnoreCase)
+-        {
+-            HREF_ATTRIBUTE, TITLE_ATTRIBUTE, TARGET_ATTRIBUTE, REL_ATTRIBUTE,
+-            COLSPAN_ATTRIBUTE, ROWSPAN_ATTRIBUTE, STYLE_ATTRIBUTE,
+-            FONT_FACE_ATTRIBUTE, FONT_SIZE_ATTRIBUTE, COLOR_NAME, ALIGN_ATTRIBUTE
+-        };
+diff --git a/IMSv3.Domain/Entities/CompanyConfig.cs b/IMSv3.Domain/Entities/CompanyConfig.cs
+deleted file mode 100644
+index d5ea3131..00000000
+--- a/IMSv3.Domain/Entities/CompanyConfig.cs
++++ /dev/null
+@@ -1,9 +0,0 @@
+-namespace IMSv3.Domain.Entities
+-{
+-    /// <summary>Source-neutral communication defaults for the current company.</summary>
+-    public sealed class CompanyConfig
+-    {
+-        public string? FromSender { get; init; }
+-        public string? EmailSignature { get; init; }
+-    }
+-}
+diff --git a/IMSv3.Domain/Interfaces/Repositories/ICompanyConfigRepository.cs b/IMSv3.Domain/Interfaces/Repositories/ICompanyConfigRepository.cs
+deleted file mode 100644
+index fa70c0e3..00000000
+--- a/IMSv3.Domain/Interfaces/Repositories/ICompanyConfigRepository.cs
++++ /dev/null
+@@ -1,9 +0,0 @@
+-using IMSv3.Domain.Entities;
+-
+-namespace IMSv3.Domain.Interfaces.Repositories
+-{
+-    public interface ICompanyConfigRepository
+-    {
+-        Task<CompanyConfig> GetCurrentAsync(CancellationToken cancellationToken = default);
+-    }
+-}
+diff --git a/IMSv3.Domain/Interfaces/Repositories/ICustomerRepository.cs b/IMSv3.Domain/Interfaces/Repositories/ICustomerRepository.cs
+index 4d87e410..4462136a 100644
+--- a/IMSv3.Domain/Interfaces/Repositories/ICustomerRepository.cs
++++ b/IMSv3.Domain/Interfaces/Repositories/ICustomerRepository.cs
+@@ -12,0 +13 @@ namespace IMSv3.Domain.Interfaces.Repositories
++        Task<List<Customer>> GetMailRecipientsAsync(IReadOnlyCollection<long> legacyIds, CancellationToken cancellationToken = default);
+diff --git a/IMSv3.Domain/Interfaces/Repositories/IUserRepository.cs b/IMSv3.Domain/Interfaces/Repositories/IUserRepository.cs
+index 11badd4c..344883fe 100644
+--- a/IMSv3.Domain/Interfaces/Repositories/IUserRepository.cs
++++ b/IMSv3.Domain/Interfaces/Repositories/IUserRepository.cs
+@@ -8,0 +9 @@ namespace IMSv3.Domain.Interfaces.Repositories
++        Task<List<User>> GetMailRecipientsAsync(IReadOnlyCollection<long> legacyIds, CancellationToken cancellationToken = default);
+diff --git a/IMSv3.Infrastructure.ACL/Data/DbContexts/AclDynamicDbContext.cs b/IMSv3.Infrastructure.ACL/Data/DbContexts/AclDynamicDbContext.cs
+index 5118e9eb..d6f60947 100644
+--- a/IMSv3.Infrastructure.ACL/Data/DbContexts/AclDynamicDbContext.cs
++++ b/IMSv3.Infrastructure.ACL/Data/DbContexts/AclDynamicDbContext.cs
+@@ -1,0 +2 @@
++using IMSv3.Domain.AntiCorruption.Entities;
+@@ -27 +28,3 @@ public partial class AclDynamicDbContext : DbContext
+-    public virtual DbSet<FirmaConfig> CompanyConfig { get; set; }
++    public virtual DbSet<FirmaConfig> FirmaConfig { get; set; }
++    public virtual DbSet<EmailConversation> EmailConversations { get; set; }
++    public virtual DbSet<EmailRoutingMessageRelation> EmailRoutingMessageRelations { get; set; }
+@@ -83 +86,8 @@ public partial class AclDynamicDbContext : DbContext
+-        modelBuilder.Entity<FirmaConfig>().HasNoKey().ToTable("FirmaConfig", "dbo");
++        modelBuilder.Entity<FirmaConfig>().HasNoKey().ToTable(nameof(FirmaConfig), "dbo");
++        modelBuilder.Entity<EmailConversation>().ToTable("EmailConversation", "dbo", table => table.ExcludeFromMigrations());
++        modelBuilder.Entity<EmailRoutingMessageRelation>(entity =>
++        {
++            entity.ToTable(nameof(EmailRoutingMessageRelation), "dbo", table => table.ExcludeFromMigrations());
++            entity.HasKey(relation => new { relation.EmailRoutingMessageId, relation.AgentId });
++            entity.Property(relation => relation.Folder).HasColumnType("varchar(8)");
++        });
+diff --git a/IMSv3.Infrastructure.ACL/Decorators/CustomerRepositoryLegacyDecorator.cs b/IMSv3.Infrastructure.ACL/Decorators/CustomerRepositoryLegacyDecorator.cs
+index 90b12cc2..478db4ed 100644
+--- a/IMSv3.Infrastructure.ACL/Decorators/CustomerRepositoryLegacyDecorator.cs
++++ b/IMSv3.Infrastructure.ACL/Decorators/CustomerRepositoryLegacyDecorator.cs
+@@ -50,0 +51,5 @@ namespace IMSv3.AntiCorruption.Decorators
++        public Task<List<Customer>> GetMailRecipientsAsync(IReadOnlyCollection<long> legacyIds, CancellationToken cancellationToken = default)
++        {
++            return _innerRepository.GetMailRecipientsAsync(legacyIds, cancellationToken);
++        }
++
+diff --git a/IMSv3.Infrastructure.ACL/Decorators/UserRepositoryLegacyDecorator.cs b/IMSv3.Infrastructure.ACL/Decorators/UserRepositoryLegacyDecorator.cs
+index 384de3ab..872dd892 100644
+--- a/IMSv3.Infrastructure.ACL/Decorators/UserRepositoryLegacyDecorator.cs
++++ b/IMSv3.Infrastructure.ACL/Decorators/UserRepositoryLegacyDecorator.cs
+@@ -30,0 +31,5 @@ namespace IMSv3.AntiCorruption.Decorators
++        public Task<List<User>> GetMailRecipientsAsync(IReadOnlyCollection<long> legacyIds, CancellationToken cancellationToken = default)
++        {
++            return inner.GetMailRecipientsAsync(legacyIds, cancellationToken);
++        }
++
+diff --git a/IMSv3.Infrastructure.ACL/LegacyEntities/FirmaConfig.cs b/IMSv3.Infrastructure.ACL/LegacyEntities/FirmaConfig.cs
+deleted file mode 100644
+index e672f8a5..00000000
+--- a/IMSv3.Infrastructure.ACL/LegacyEntities/FirmaConfig.cs
++++ /dev/null
+@@ -1,14 +0,0 @@
+-using System.ComponentModel.DataAnnotations.Schema;
+-
+-namespace IMSv3.AntiCorruption.LegacyEntities
+-{
+-    [Table("FirmaConfig", Schema = "dbo")]
+-    public sealed class FirmaConfig
+-    {
+-        [Column("SMSAfsender")]
+-        public string? FromSender { get; set; }
+-
+-        [Column("EmailSignatur")]
+-        public string? EmailSignature { get; set; }
+-    }
+-}
+diff --git a/IMSv3.Infrastructure.ACL/Repositories/LegacyCompanyConfigRepository.cs b/IMSv3.Infrastructure.ACL/Repositories/LegacyCompanyConfigRepository.cs
+deleted file mode 100644
+index 756a97a7..00000000
+--- a/IMSv3.Infrastructure.ACL/Repositories/LegacyCompanyConfigRepository.cs
++++ /dev/null
+@@ -1,39 +0,0 @@
+-using IMSv3.AntiCorruption.Data.DbContexts;
+-using IMSv3.AntiCorruption.LegacyEntities;
+-using IMSv3.Domain.AntiCorruption.Interfaces;
+-using IMSv3.Domain.Entities;
+-using IMSv3.Domain.Interfaces.Repositories;
+-using Microsoft.EntityFrameworkCore;
+-
+-namespace IMSv3.AntiCorruption.Repositories
+-{
+-    public class LegacyCompanyConfigRepository : ICompanyConfigRepository
+-    {
+-        private readonly AclDynamicDbContext _context;
+-        private readonly IAntiCorruptionAccessService _access;
+-
+-        public LegacyCompanyConfigRepository(AclDynamicDbContext context, IAntiCorruptionAccessService access)
+-        {
+-            _context = context;
+-            _access = access;
+-        }
+-
+-        public async Task<CompanyConfig> GetCurrentAsync(CancellationToken cancellationToken = default)
+-        {
+-            if (!await _access.IsEnabledAsync())
+-                return new CompanyConfig();
+-
+-            List<FirmaConfig> rows = await _context.CompanyConfig
+-                .AsNoTracking().Take(2).ToListAsync(cancellationToken);
+-            if (rows.Count > 1)
+-                throw new InvalidOperationException("The tenant has more than one FirmaConfig row.");
+-
+-            FirmaConfig? row = rows.SingleOrDefault();
+-            return new CompanyConfig
+-            {
+-                FromSender = row?.FromSender,
+-                EmailSignature = row?.EmailSignature
+-            };
+-        }
+-    }
+-}
+diff --git a/IMSv3.Infrastructure/Integrations/WebServices/EmailService/EmailService.cs b/IMSv3.Infrastructure/Integrations/WebServices/EmailService/EmailService.cs
+index c96a1bb8..308ccd18 100644
+--- a/IMSv3.Infrastructure/Integrations/WebServices/EmailService/EmailService.cs
++++ b/IMSv3.Infrastructure/Integrations/WebServices/EmailService/EmailService.cs
+@@ -15,0 +16,2 @@ using System.Net.Http.Json;
++using System.Net;
++using IMSv3.Domain.Filtering.Communications;
+@@ -61,0 +64,12 @@ namespace IMSv3.Infrastructure.Integrations.WebServices.EmailService
++                string responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
++                EmailDeliveryFailureResponse? delivery = ReadDeliveryFailure(responseBody);
++                if (delivery?.FailedRecipients is { Count: > 0 })
++                {
++                    _logger.LogWarning(
++                        "Email delivery result for {Recipient}: partial={IsPartial}; failed recipients={FailedRecipients}",
++                        email!.To,
++                        delivery.IsPartial,
++                        delivery.FailedRecipients);
++                    return new EmailDeliveryResult(delivery.FailedRecipients, delivery.IsPartial);
++                }
++
+@@ -65 +78,0 @@ namespace IMSv3.Infrastructure.Integrations.WebServices.EmailService
+-                    var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+@@ -70,2 +83 @@ namespace IMSv3.Infrastructure.Integrations.WebServices.EmailService
+-                var responseBodyText = await response.Content.ReadAsStringAsync(cancellationToken);
+-                var result = TryParseBooleanResponse(responseBodyText);
++                var result = TryParseBooleanResponse(responseBody);
+@@ -83,0 +96,12 @@ namespace IMSv3.Infrastructure.Integrations.WebServices.EmailService
++        private static EmailDeliveryFailureResponse? ReadDeliveryFailure(string responseBody)
++        {
++            try
++            {
++                return JsonSerializer.Deserialize<EmailDeliveryFailureResponse>(responseBody, _jsonSerializerOptions);
++            }
++            catch (JsonException)
++            {
++                return null;
++            }
++        }
++
+@@ -156,0 +181,118 @@ namespace IMSv3.Infrastructure.Integrations.WebServices.EmailService
++
++        public async Task<PaginatedResult<MailConversationSummaryDto>> GetMailConversationsAsync(int agentId, MailboxFilterOptions filters, CancellationToken cancellationToken = default)
++        {
++            string uri = BuildMailUri($"{EMAIL_ROUTE}/conversations", agentId, filters.Page, filters.Max ?? 10);
++            uri += MailFolderQuery(filters.Folder, filters.SentOnly);
++
++            if (!string.IsNullOrWhiteSpace(filters.Search))
++                uri += $"&search={Uri.EscapeDataString(filters.Search)}";
++
++            ServiceResult<PaginatedResponse<MailConversationSummaryDto>> result =
++                await ReadMailAsync<PaginatedResponse<MailConversationSummaryDto>>(uri, cancellationToken);
++            if (result.HasError)
++                return new(result.ErrorCode, result.Message);
++
++            foreach (MailConversationSummaryDto summary in result.Value!.Items)
++            {
++                string preview = MessageHtml.ToPlainText(summary.Preview);
++                summary.Preview = preview[..Math.Min(preview.Length, 200)];
++            }
++
++            return new(result.Value.Items, result.Value.TotalItems);
++        }
++
++        public async Task<ServiceResult<MailConversationDto>> GetMailConversationAsync(int agentId, Guid conversationId, MailConversationFilterOptions filters, CancellationToken cancellationToken = default)
++        {
++            string uri = BuildMailUri(
++                $"{EMAIL_ROUTE}/conversations/{conversationId:D}",
++                agentId,
++                filters.Page,
++                filters.Max ?? 10);
++            uri += MailFolderQuery(filters.Folder, filters.SentOnly);
++
++            if (filters.SourceMessageId.HasValue)
++                uri += $"&sourceMessageId={filters.SourceMessageId.Value}";
++
++            ServiceResult<MailConversationResponse> result = await ReadMailAsync<MailConversationResponse>(uri, cancellationToken);
++            if (result.HasError)
++                return new(result);
++
++            MailConversationResponse conversation = result.Value!;
++            return new MailConversationDto
++            {
++                ConversationId = conversation.ConversationId,
++                Subject = conversation.Subject,
++                Messages = new(
++                    conversation.Messages.Items.Select(MapMailMessage).ToList(),
++                    conversation.Messages.TotalItems)
++            };
++        }
++
++        private static string MailFolderQuery(string? folder, bool sentOnly)
++        {
++            if (folder is null)
++                return sentOnly ? "&sentOnly=true" : string.Empty;
++
++            return $"&folder={Uri.EscapeDataString(folder)}";
++        }
++
++        private string BuildMailUri(string route, int agentId, int page, int pageSize)
++        {
++            return $"{route}?company={Uri.EscapeDataString(_tenantProvider.Tenant)}&agentId={agentId}&page={page}&pageSize={pageSize}";
++        }
++
++        private async Task<ServiceResult<T>> ReadMailAsync<T>(string uri, CancellationToken cancellationToken)
++        {
++            try
++            {
++                using HttpResponseMessage response = await _httpClient.GetAsync(uri, cancellationToken);
++                if (response.StatusCode == HttpStatusCode.NotFound)
++                    return new(ServiceErrorCode.NotFound, "Conversation was not found.");
++
++                if (!response.IsSuccessStatusCode)
++                {
++                    _logger.LogWarning("Email conversation request failed: {Status}", response.StatusCode);
++                    return new(ServiceErrorCode.ExternalServiceError, "Email conversation request failed.");
++                }
++
++                T? result = await response.Content.ReadFromJsonAsync<T>(_jsonSerializerOptions, cancellationToken);
++                if (result is null)
++                    return new(ServiceErrorCode.ExternalServiceError, "Email conversation response was empty.");
++
++                return new(result);
++            }
++            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
++            {
++                throw;
++            }
++            catch (Exception exception)
++            {
++                _logger.LogError(exception, "Error while reading email conversations");
++                return new(ServiceErrorCode.ExternalServiceError, "Email conversation request failed.");
++            }
++        }
++
++        private static MailMessageDto MapMailMessage(RoutedEmailResponse message)
++        {
++            EmailDto email = MapEmailResponse(message.Email);
++            string body = email.Body ?? string.Empty;
++            return new MailMessageDto
++            {
++                Id = message.Id,
++                SubmissionMessageId = message.SubmissionMessageId,
++                DeliveryStatus = message.DeliveryStatus,
++                CanReply = message.CanReply,
++                IsUnread = message.IsUnread,
++                CanMarkUnread = message.CanMarkUnread,
++                CanForward = message.CanForward,
++                Participants = message.Participants,
++                SenderName = email.From,
++                ToNames = email.To,
++                CcNames = email.Cc ?? string.Empty,
++                Subject = email.Subject,
++                BodyText = email.IsBodyHtml ? MessageHtml.ToPlainText(body) : body,
++                BodyHtml = email.IsBodyHtml ? MessageHtml.Sanitize(body, true) : $"<pre>{WebUtility.HtmlEncode(body)}</pre>",
++                Timestamp = message.Timestamp
++            };
++        }
++
+@@ -259 +401,12 @@ namespace IMSv3.Infrastructure.Integrations.WebServices.EmailService
+-            if (!CommonValidators.IsValidEmail(email.To))
++            string[] toRecipients = email.To.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
++            if (toRecipients.Length == 0 || !toRecipients.All(CommonValidators.IsValidEmail))
++                return new ServiceResult(ServiceErrorCode.InvalidRequest, "Email recipient address is invalid.");
++
++            if ((!string.IsNullOrWhiteSpace(email.Cc)
++                    && !email.Cc
++                        .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
++                        .All(CommonValidators.IsValidEmail))
++                || (!string.IsNullOrWhiteSpace(email.Bcc)
++                    && !email.Bcc
++                        .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
++                        .All(CommonValidators.IsValidEmail)))
+@@ -302,0 +456,7 @@ namespace IMSv3.Infrastructure.Integrations.WebServices.EmailService
++                MailAction = email.MailAction,
++                RoutingRecipientType = email.RoutingRecipientType,
++                RoutingRecipientId = email.RoutingRecipientId,
++                SourceRoutingMessageId = email.SourceRoutingMessageId,
++                InternetMessageId = email.InternetMessageId,
++                InReplyTo = email.InReplyTo,
++                ReferencesHeader = email.ReferencesHeader,
+diff --git a/IMSv3.Infrastructure/Integrations/WebServices/EmailService/Requests/EmailInputRequest.cs b/IMSv3.Infrastructure/Integrations/WebServices/EmailService/Requests/EmailInputRequest.cs
+index 73c7b443..f185a040 100644
+--- a/IMSv3.Infrastructure/Integrations/WebServices/EmailService/Requests/EmailInputRequest.cs
++++ b/IMSv3.Infrastructure/Integrations/WebServices/EmailService/Requests/EmailInputRequest.cs
+@@ -16,0 +17,7 @@ namespace IMSv3.Infrastructure.Integrations.WebServices.EmailService.Requests
++        public string? MailAction { get; set; }
++        public string? RoutingRecipientType { get; set; }
++        public long? RoutingRecipientId { get; set; }
++        public long? SourceRoutingMessageId { get; set; }
++        public string? InternetMessageId { get; set; }
++        public string? InReplyTo { get; set; }
++        public string? ReferencesHeader { get; set; }
+diff --git a/IMSv3.Infrastructure/Repositories/CustomerRepository.cs b/IMSv3.Infrastructure/Repositories/CustomerRepository.cs
+index e5fa6c6a..2fedbae4 100644
+--- a/IMSv3.Infrastructure/Repositories/CustomerRepository.cs
++++ b/IMSv3.Infrastructure/Repositories/CustomerRepository.cs
+@@ -151,0 +152,19 @@ namespace IMSv3.Infrastructure.Repositories
++        public async Task<List<Customer>> GetMailRecipientsAsync(IReadOnlyCollection<long> legacyIds, CancellationToken cancellationToken = default)
++        {
++            if (legacyIds.Count == 0)
++                return [];
++
++            return await dbContext.Customers
++                .AsNoTracking()
++                .AsSplitQuery()
++                .Where(customer =>
++                    customer.Status == CustomerStatus.Active
++                    && customer.LegacyID.HasValue
++                    && legacyIds.Contains((long)customer.LegacyID.Value))
++                .Include(customer => customer.CustomerIdentityRelationships)
++                    .ThenInclude(relationship => relationship.Identity)
++                .Include(customer => customer.CustomerBusinessRelationships)
++                    .ThenInclude(relationship => relationship.Business)
++                .ToListAsync(cancellationToken);
++        }
++
+diff --git a/IMSv3.Infrastructure/Repositories/UserRepository.cs b/IMSv3.Infrastructure/Repositories/UserRepository.cs
+index 3f706f30..ba47be89 100644
+--- a/IMSv3.Infrastructure/Repositories/UserRepository.cs
++++ b/IMSv3.Infrastructure/Repositories/UserRepository.cs
+@@ -1 +1 @@
+-﻿using IMSv3.Domain.Entities.Users;
++using IMSv3.Domain.Entities.Users;
+@@ -17,0 +18,9 @@ namespace IMSv3.Infrastructure.Repositories
++        public async Task<List<User>> GetMailRecipientsAsync(IReadOnlyCollection<long> legacyIds, CancellationToken cancellationToken = default)
++        {
++            return await dbContext.Users
++                .AsNoTracking()
++                .Where(user => user.Type == UserType.Agent && user.LegacyID.HasValue
++                    && legacyIds.Contains((long)user.LegacyID.Value))
++                .ToListAsync(cancellationToken);
++        }
++
+diff --git a/IMSv3DbCreateUpdate.sql b/IMSv3DbCreateUpdate.sql
+index 41575de6..327feef3 100644
+--- a/IMSv3DbCreateUpdate.sql
++++ b/IMSv3DbCreateUpdate.sql
+@@ -4461,0 +4462,8 @@ END
++IF NOT EXISTS (SELECT 1 FROM IMSv3.MigrationVersion WHERE Version = 25)
++BEGIN
++    EXEC sp_AddColumnIfNotExists 'dbo', 'EmailRoutingMessage', 'MailAction', 'VARCHAR(10) NULL';
++    EXEC sp_AddColumnIfNotExists 'dbo', 'EmailRoutingMessage', 'SourceRoutingMessageId', 'BIGINT NULL';
++    EXEC sp_AddColumnIfNotExists 'dbo', 'EmailRoutingMessage', 'DeliveryMessageId', 'NVARCHAR(320) NULL';
++    INSERT INTO IMSv3.MigrationVersion (Version, AppliedOn) VALUES (25, SYSDATETIMEOFFSET());
++END
++
+diff --git a/docs/optimistic-concurrency.md b/docs/optimistic-concurrency.md
+index d531824f..feff5a7d 100644
+--- a/docs/optimistic-concurrency.md
++++ b/docs/optimistic-concurrency.md
+@@ -18,0 +19 @@ The tenant migration adds `ConcurrencyVersion` to IMSv3-owned tables. EF configu
++| `dbo.EmailRoutingMessageRelation.IsSeen` | The POST sets a personal mailbox flag on the authenticated recipient's row. The last write wins. |

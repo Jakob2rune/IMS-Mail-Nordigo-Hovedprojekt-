@@ -1,0 +1,35 @@
+.mail-pane-divider {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(var(--workspace-split-ratio) - .75rem);
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.5rem;
+    cursor: col-resize;
+    touch-action: none;
+    outline: none;
+}
+
+.mail-pane-divider span {
+    width: .2rem;
+    height: 2.5rem;
+    border-radius: 1rem;
+    background: var(--ndg-color-border-strong);
+}
+
+.mail-pane-divider:hover span, .mail-pane-divider:focus-visible span {
+    background: var(--ndg-color-primary);
+}
+
+.mail-pane-divider:focus-visible span {
+    box-shadow: 0 0 0 2px var(--ndg-color-primary);
+}
+
+@media (max-width: 700px) {
+    .mail-pane-divider {
+        display: none;
+    }
+}

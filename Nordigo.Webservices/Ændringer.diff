@@ -1,0 +1,1213 @@
+diff --git a/Nordigo.WebServices.API/Controllers/EmailController.cs b/Nordigo.WebServices.API/Controllers/EmailController.cs
+index 33b3f0d2..77573db0 100644
+--- a/Nordigo.WebServices.API/Controllers/EmailController.cs
++++ b/Nordigo.WebServices.API/Controllers/EmailController.cs
+@@ -2,0 +3 @@ using Microsoft.AspNetCore.Mvc;
++using Nordigo.WebServices.Common.Enums;
+@@ -4,0 +6,2 @@ using Nordigo.WebServices.Common.Models;
++using Nordigo.WebServices.Common.Models.Mail;
++using System;
+@@ -73,0 +77 @@ namespace Nordigo.WebServices.API.Controllers
++        [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+@@ -77 +81 @@ namespace Nordigo.WebServices.API.Controllers
+-            var isWhiteListed = _emailService.IsWhitelisted(emailInput.AppId);
++            bool isWhiteListed = _emailService.IsWhitelisted(emailInput.AppId);
+@@ -82 +86 @@ namespace Nordigo.WebServices.API.Controllers
+-            var result = await _emailService.HandleEmail(company, emailInput);
++            ServiceResult<bool> result = await _emailService.HandleEmail(company, emailInput);
+@@ -83,0 +88,7 @@ namespace Nordigo.WebServices.API.Controllers
++            if (result is EmailDeliveryResult { IsPartial: true } delivery)
++                return Ok(new
++                {
++                    delivery.IsPartial,
++                    Warning = delivery.ErrorMessage,
++                    delivery.FailedRecipients
++                });
+@@ -94 +105 @@ namespace Nordigo.WebServices.API.Controllers
+-        [ProducesResponseType(typeof(System.Collections.Generic.List<EmailBulkFailureDto>), 200)]
++        [ProducesResponseType(typeof(List<EmailBulkFailureDto>), 200)]
+@@ -105,0 +117,26 @@ namespace Nordigo.WebServices.API.Controllers
++        [HttpGet("conversations")]
++        [ProducesResponseType(typeof(PaginatedResponseDto<MailConversationSummaryResponseDto>), StatusCodes.Status200OK)]
++        public async Task<IActionResult> GetConversations([FromQuery] MailConversationFilterDto filter, CancellationToken cancellationToken = default)
++        {
++            if (filter.Page > int.MaxValue / filter.PageSize)
++                return BadRequest("Requested page is too large.");
++
++            PaginatedResponseDto<MailConversationSummaryResponseDto> conversations = await _emailService.GetConversationsAsync(filter, cancellationToken);
++            return Ok(conversations);
++        }
++
++        [HttpGet("conversations/{id:guid}")]
++        [ProducesResponseType(typeof(MailConversationResponseDto), StatusCodes.Status200OK)]
++        [ProducesResponseType(StatusCodes.Status404NotFound)]
++        public async Task<IActionResult> GetConversation([FromRoute] Guid id, [FromQuery] MailConversationDetailQueryDto query, CancellationToken cancellationToken = default)
++        {
++            if (query.Page > int.MaxValue / query.PageSize)
++                return BadRequest("Requested page is too large.");
++
++            MailConversationResponseDto conversation = await _emailService.GetConversationAsync(id, query, cancellationToken);
++            if (conversation is null)
++                return NotFound();
++
++            return Ok(conversation);
++        }
++
+@@ -108 +145,8 @@ namespace Nordigo.WebServices.API.Controllers
+-            if (result.ErrorCodeType == Common.Enums.ErrorCodeType.SmtpMailboxUnavailable)
++            if (result is EmailDeliveryResult delivery)
++                return StatusCode(StatusCodes.Status500InternalServerError, new
++                {
++                    delivery.IsPartial,
++                    delivery.FailedRecipients,
++                    Message = delivery.ErrorMessage
++                });
++            if (result.ErrorCodeType == ErrorCodeType.SmtpMailboxUnavailable)
+@@ -111,2 +155,2 @@ namespace Nordigo.WebServices.API.Controllers
+-            if (result.ErrorCodeType == Common.Enums.ErrorCodeType.SmtpSyntax)
+-                return StatusCode(StatusCodes.Status422UnprocessableEntity);
++            if (result.ErrorCodeType == ErrorCodeType.SmtpSyntax)
++                return Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "SMTP delivery failed", detail: result.ErrorMessage);
+@@ -114 +158 @@ namespace Nordigo.WebServices.API.Controllers
+-            if (result.ErrorCodeType == Common.Enums.ErrorCodeType.EmailSetupError)
++            if (result.ErrorCodeType == ErrorCodeType.EmailSetupError)
+@@ -117,4 +161,4 @@ namespace Nordigo.WebServices.API.Controllers
+-            if (result.ErrorCodeType == Common.Enums.ErrorCodeType.InvalidMailFrom ||
+-                result.ErrorCodeType == Common.Enums.ErrorCodeType.InvalidMailTo ||
+-                result.ErrorCodeType == Common.Enums.ErrorCodeType.InvalidMailCc ||
+-                result.ErrorCodeType == Common.Enums.ErrorCodeType.InvalidMailBcc)
++            if (result.ErrorCodeType == ErrorCodeType.InvalidMailFrom ||
++                result.ErrorCodeType == ErrorCodeType.InvalidMailTo ||
++                result.ErrorCodeType == ErrorCodeType.InvalidMailCc ||
++                result.ErrorCodeType == ErrorCodeType.InvalidMailBcc)
+diff --git a/Nordigo.WebServices.Common/Enums/ErrorCodeType.cs b/Nordigo.WebServices.Common/Enums/ErrorCodeType.cs
+index d0eebf84..caac450d 100644
+--- a/Nordigo.WebServices.Common/Enums/ErrorCodeType.cs
++++ b/Nordigo.WebServices.Common/Enums/ErrorCodeType.cs
+@@ -44,0 +45 @@
++        PartialEmailDelivery = 5006,
+diff --git a/Nordigo.WebServices.Common/Interfaces/IEmailService.cs b/Nordigo.WebServices.Common/Interfaces/IEmailService.cs
+index a23e6554..14925a96 100644
+--- a/Nordigo.WebServices.Common/Interfaces/IEmailService.cs
++++ b/Nordigo.WebServices.Common/Interfaces/IEmailService.cs
+@@ -1,0 +2,2 @@ using Nordigo.WebServices.Common.Models;
++using Nordigo.WebServices.Common.Models.Mail;
++using System;
+@@ -13,0 +16,2 @@ namespace Nordigo.WebServices.Common.Interfaces
++        Task<PaginatedResponseDto<MailConversationSummaryResponseDto>> GetConversationsAsync(MailConversationFilterDto filter, CancellationToken cancellationToken = default);
++        Task<MailConversationResponseDto> GetConversationAsync(Guid conversationId, MailConversationDetailQueryDto query, CancellationToken cancellationToken = default);
+diff --git a/Nordigo.WebServices.Common/Models/EmailDto.cs b/Nordigo.WebServices.Common/Models/EmailDto.cs
+index 53d8fdc5..7c13d398 100644
+--- a/Nordigo.WebServices.Common/Models/EmailDto.cs
++++ b/Nordigo.WebServices.Common/Models/EmailDto.cs
+@@ -2 +1,0 @@
+-using Nordigo.WebServices.Common.Enums;
+@@ -15,0 +15,4 @@ namespace Nordigo.WebServices.Common.Models
++        public string? InternetMessageId { get; set; }
++        public string? InReplyTo { get; set; }
++        public string? ReferencesHeader { get; set; }
++        public string? ReplyToAddress { get; set; }
+@@ -17 +20 @@ namespace Nordigo.WebServices.Common.Models
+-        public int CustomerId { get; set; }
++        public int CustomerId { get; set; }
+diff --git a/Nordigo.WebServices.Common/Models/EmailInputDto.cs b/Nordigo.WebServices.Common/Models/EmailInputDto.cs
+index c62ba3c3..9f31b6e7 100644
+--- a/Nordigo.WebServices.Common/Models/EmailInputDto.cs
++++ b/Nordigo.WebServices.Common/Models/EmailInputDto.cs
+@@ -6 +6 @@ namespace Nordigo.WebServices.Common.Models
+-{
++{
+@@ -16,0 +17,8 @@ namespace Nordigo.WebServices.Common.Models
++        public string? InternetMessageId { get; set; }
++        public string MailAction { get; set; }
++        public string? RoutingRecipientType { get; set; }
++        public long? RoutingRecipientId { get; set; }
++        public long? SourceRoutingMessageId { get; set; }
++        public string? InReplyTo { get; set; }
++        public string? ReferencesHeader { get; set; }
++        public string? ReplyToAddress { get; set; }
+diff --git a/Nordigo.WebServices.Repositories/Domains/IMS/Models/Agent.cs b/Nordigo.WebServices.Repositories/Domains/IMS/Models/Agent.cs
+index e1ed2252..4d4b9c77 100644
+--- a/Nordigo.WebServices.Repositories/Domains/IMS/Models/Agent.cs
++++ b/Nordigo.WebServices.Repositories/Domains/IMS/Models/Agent.cs
+@@ -1 +1 @@
+-﻿using System.Collections.Generic;
++using System.Collections.Generic;
+@@ -7,0 +8 @@ namespace Nordigo.WebServices.Repositories.Domains.IMS.Models
++        public bool? Aktiv { get; set; }
+diff --git a/Nordigo.WebServices.Repositories/Domains/IMS/Models/DynamicContextPartial.cs b/Nordigo.WebServices.Repositories/Domains/IMS/Models/DynamicContextPartial.cs
+index aa10cdb4..3f697850 100644
+--- a/Nordigo.WebServices.Repositories/Domains/IMS/Models/DynamicContextPartial.cs
++++ b/Nordigo.WebServices.Repositories/Domains/IMS/Models/DynamicContextPartial.cs
+@@ -1,0 +2,2 @@
++using System;
++using System.Linq;
+@@ -19,0 +22,12 @@ namespace Nordigo.WebServices.Repositories.Domains.IMS.Models
++        public virtual DbSet<EmailConversation> EmailConversations { get; set; }
++        public virtual DbSet<EmailRoutingMessage> EmailRoutingMessages { get; set; }
++
++        [DbFunction("JSON_VALUE", IsBuiltIn = true)]
++        public static string JsonValue(string json, string path) => throw new NotSupportedException();
++
++        [DbFunction("OPENJSON", IsBuiltIn = true)]
++        public static IQueryable<JsonItem> JsonItems(string json, string path) => throw new NotSupportedException();
++
++        [DbFunction("ISJSON", IsBuiltIn = true)]
++        public static int IsJson(string json) => throw new NotSupportedException();
++
+@@ -26,0 +41,21 @@ namespace Nordigo.WebServices.Repositories.Domains.IMS.Models
++            modelBuilder.Entity<JsonItem>().HasNoKey();
++            modelBuilder.Entity<JsonItem>().Property(item => item.Value).HasColumnName("value");
++            modelBuilder.Entity<JsonItem>().Property(item => item.Type).HasColumnName("type");
++            modelBuilder.Entity<EmailRoutingMessageRelation>(entity =>
++            {
++                entity.ToTable(nameof(EmailRoutingMessageRelation), "dbo");
++                entity.HasKey(relation => new { relation.EmailRoutingMessageId, relation.AgentId });
++                entity.HasOne(relation => relation.Message).WithMany().HasForeignKey(relation => relation.EmailRoutingMessageId);
++                entity.HasOne(relation => relation.Conversation).WithMany().HasForeignKey(relation => relation.ConversationId);
++                entity.Property(relation => relation.Folder).HasColumnType("varchar(8)");
++            });
++            modelBuilder.Entity<EmailConversation>().ToTable("EmailConversation", "dbo");
++            modelBuilder.Entity<EmailRoutingMessage>(entity =>
++            {
++                entity.ToTable("EmailRoutingMessage", "dbo");
++                entity.HasOne(message => message.Email).WithMany().HasForeignKey(message => message.EmailId);
++                entity.Property(message => message.Direction).IsRequired().HasColumnType("varchar(8)");
++                entity.Property(message => message.MailAction).HasColumnType("varchar(10)");
++                entity.Property(message => message.CreatedAt).HasDefaultValueSql("SYSUTCDATETIME()");
++            });
++
+diff --git a/Nordigo.WebServices.Repositories/Domains/IMS/Models/FirmaConfig.cs b/Nordigo.WebServices.Repositories/Domains/IMS/Models/FirmaConfig.cs
+index 452e8463..d44a3465 100644
+--- a/Nordigo.WebServices.Repositories/Domains/IMS/Models/FirmaConfig.cs
++++ b/Nordigo.WebServices.Repositories/Domains/IMS/Models/FirmaConfig.cs
+@@ -6,0 +7,2 @@ namespace Nordigo.WebServices.Repositories.Domains.IMS.Models
++        public Guid? EmailRoutingTenantId { get; set; }
++        public Guid? EmailRoutingMailboxId { get; set; }
+diff --git a/Nordigo.WebServices.Repositories/UnitOfWork/DynamicUnitOfWork.cs b/Nordigo.WebServices.Repositories/UnitOfWork/DynamicUnitOfWork.cs
+index 31324951..d7140cbe 100644
+--- a/Nordigo.WebServices.Repositories/UnitOfWork/DynamicUnitOfWork.cs
++++ b/Nordigo.WebServices.Repositories/UnitOfWork/DynamicUnitOfWork.cs
+@@ -44,0 +45,3 @@ namespace Nordigo.WebServices.Repositories.UnitOfWork
++        private IGenericRepository<EmailConversation> _emailConversationRepository;
++        private IGenericRepository<EmailRoutingMessageRelation> _emailRoutingMessageRelationRepository;
++        private IGenericRepository<EmailRoutingMessage> _emailRoutingMessageRepository;
+@@ -108,0 +112,4 @@ namespace Nordigo.WebServices.Repositories.UnitOfWork
++        public IGenericRepository<EmailRoutingMessageRelation> EmailRoutingMessageRelationRepository => _emailRoutingMessageRelationRepository ??= new GenericRepository<EmailRoutingMessageRelation>(_context);
++        public IGenericRepository<EmailConversation> EmailConversationRepository => _emailConversationRepository ??= new GenericRepository<EmailConversation>(_context);
++        public IGenericRepository<EmailRoutingMessage> EmailRoutingMessageRepository => _emailRoutingMessageRepository ??= new GenericRepository<EmailRoutingMessage>(_context);
++
+diff --git a/Nordigo.WebServices.Repositories/UnitOfWork/IDynamicUnitOfWork.cs b/Nordigo.WebServices.Repositories/UnitOfWork/IDynamicUnitOfWork.cs
+index 144fa39f..faa938a9 100644
+--- a/Nordigo.WebServices.Repositories/UnitOfWork/IDynamicUnitOfWork.cs
++++ b/Nordigo.WebServices.Repositories/UnitOfWork/IDynamicUnitOfWork.cs
+@@ -31,0 +32,3 @@ namespace Nordigo.WebServices.Repositories.UnitOfWork
++        IGenericRepository<EmailConversation> EmailConversationRepository { get; }
++        IGenericRepository<EmailRoutingMessageRelation> EmailRoutingMessageRelationRepository { get; }
++        IGenericRepository<EmailRoutingMessage> EmailRoutingMessageRepository { get; }
+diff --git a/Nordigo.WebServices.Services/EmailService.cs b/Nordigo.WebServices.Services/EmailService.cs
+index 35e1e791..b0c9fa9a 100644
+--- a/Nordigo.WebServices.Services/EmailService.cs
++++ b/Nordigo.WebServices.Services/EmailService.cs
+@@ -2 +2 @@ using AutoMapper;
+-using FirebaseAdmin.Messaging;
++using LinqKit;
+@@ -3,0 +4 @@ using Microsoft.EntityFrameworkCore;
++using Microsoft.Extensions.Logging;
+@@ -8,0 +10 @@ using Nordigo.WebServices.Common.Models.AppSettings;
++using Nordigo.WebServices.Common.Models.Mail;
+@@ -9,0 +12,2 @@ using Nordigo.WebServices.Repositories.Domains.Common.Models;
++using Nordigo.WebServices.Repositories.Domains.IMS.Models;
++using Nordigo.WebServices.Repositories.Domains.ImsCommon.Models;
+@@ -15 +19,2 @@ using System.Linq;
+-using System.Linq.Dynamic.Core;
++using System.Linq.Expressions;
++using System.Net;
+@@ -20,0 +26,2 @@ using System.Threading.Tasks;
++using System.Transactions;
++using ImsEmail = Nordigo.WebServices.Repositories.Domains.IMS.Models.Email;
+@@ -26,0 +34 @@ namespace Nordigo.WebServices.Services
++        private readonly ILogger<EmailService> _logger;
+@@ -36,2 +44,22 @@ namespace Nordigo.WebServices.Services
+-
+-        public EmailService(IMapper mapper, IOptions<AppSettings> appSettings, IDynamicUnitOfWork dynamicUnitOfWork, ICommonUnitOfWork commonUnitOfWork, ITenantService tenantService, IImsCommonUnitOfWork imsCommonUnitOfWork)
++        private const string IMS_MAIL_REFERENCE_PREFIX = "IMSMail:";
++        private const string PENDING_MAIL_DIRECTION = "pending";
++        private const string FAILED_MAIL_DIRECTION = "failed";
++        private const string REPLY_ACTION = "reply";
++        private const string REPLY_ALL_ACTION = "replyAll";
++        private const string FORWARD_ACTION = "forward";
++        private const string MESSAGE_ID_HEADER = "Message-ID";
++        private const string IN_REPLY_TO_HEADER = "In-Reply-To";
++        private const string REFERENCES_HEADER = "References";
++        private const string EMPTY_JSON_OBJECT = "{}";
++        private const string MESSAGE_ID_PATTERN = @"\A<[^<>\s@]+@[^<>\s@]+>\z";
++        private const string SUBJECT_PATH = "$.subject";
++        private const string SENDER_NAME_PATH = "$.from.emailAddress.name";
++        private const string SENDER_ADDRESS_PATH = "$.from.emailAddress.address";
++        private const string RECIPIENT_NAME_PATH = "$.emailAddress.name";
++        private const string RECIPIENT_ADDRESS_PATH = "$.emailAddress.address";
++        private const int ISJSON_VALID_RESULT = 1;
++        private const int OPENJSON_OBJECT_TYPE = 5;
++        private const string TO_PATH = "$.toRecipients";
++        private const string CC_PATH = "$.ccRecipients";
++
++        public EmailService(IMapper mapper, IOptions<AppSettings> appSettings, IDynamicUnitOfWork dynamicUnitOfWork, ICommonUnitOfWork commonUnitOfWork, ITenantService tenantService, IImsCommonUnitOfWork imsCommonUnitOfWork, ILogger<EmailService> logger = null)
+@@ -39,0 +68 @@ namespace Nordigo.WebServices.Services
++            _logger = logger;
+@@ -49 +77,0 @@ namespace Nordigo.WebServices.Services
+-
+@@ -53,2 +81,25 @@ namespace Nordigo.WebServices.Services
+-            //Get SMTP settings
+-            var smtpSettings = GetSmtpSettings(company);
++            bool hasRoutingHeaders = new[]
++            {
++                emailInput.InternetMessageId,
++                emailInput.InReplyTo,
++                emailInput.ReferencesHeader,
++                emailInput.ReplyToAddress
++            }.Any(value => !string.IsNullOrEmpty(value));
++            bool hasMailAction = emailInput.MailAction != null || emailInput.SourceRoutingMessageId.HasValue;
++            if (!emailInput.SendInstantly && (hasRoutingHeaders || hasMailAction))
++                return new ServiceResult<bool>(ErrorCodeType.BadRequest, "Routing headers and mail actions require immediate submission.");
++
++            bool routed = emailInput.SendInstantly && company is not null && emailInput.SystemRef?.StartsWith(IMS_MAIL_REFERENCE_PREFIX, StringComparison.Ordinal) == true;
++            if (hasMailAction && (!routed
++                || emailInput.MailAction is not (REPLY_ACTION or REPLY_ALL_ACTION or FORWARD_ACTION)
++                || emailInput.SourceRoutingMessageId is not > 0))
++                return new ServiceResult<bool>(ErrorCodeType.BadRequest, "Mail actions require a routed email and a source message.");
++
++            FirmaConfig config = null;
++            if (company is not null)
++            {
++                IQueryable<FirmaConfig> settings = _dynamicUnitOfWork.CompanyConfigRepository.Read();
++                config = routed && !hasMailAction && emailInput.RoutingRecipientId.HasValue
++                    ? await settings.SingleOrDefaultAsync()
++                    : await settings.FirstOrDefaultAsync();
++            }
+@@ -55,0 +107 @@ namespace Nordigo.WebServices.Services
++            SmtpSettingsDto smtpSettings = await GetSmtpSettingsAsync(config);
+@@ -59 +111 @@ namespace Nordigo.WebServices.Services
+-            var email = _mapper.Map<EmailDto>(emailInput);
++            EmailDto email = _mapper.Map<EmailDto>(emailInput);
+@@ -64 +116 @@ namespace Nordigo.WebServices.Services
+-            var validationResult = ValidateEmailRecipients(email);
++            ServiceResult<bool> validationResult = ValidateEmailRecipients(email);
+@@ -68,0 +121,3 @@ namespace Nordigo.WebServices.Services
++            if (routed)
++                return await SubmitRoutedEmailAsync(emailInput, email, smtpSettings, config);
++
+@@ -69,0 +125,9 @@ namespace Nordigo.WebServices.Services
++                return await SendImmediatelyAsync(company, email, smtpSettings);
++
++            DateTime sendingDate = emailInput.SendingDate ?? DateTime.Now;
++            int id = await LogEmail(email, company, sendingDate: sendingDate);
++
++            _companyData ??= _commonUnitOfWork.CompanyRepository.Read()
++                .FirstOrDefault(data => data.DbName == _tenantService.Tenant);
++
++            _imsCommonUnitOfWork.TransmissionQueueRepository.Create(new TransmissionQueue
+@@ -71 +135,20 @@ namespace Nordigo.WebServices.Services
+-                var result = SendEmail(email, smtpSettings);
++                Data = id.ToString(),
++                TransmissionType = 2,
++                ImsVersion = 1,
++                ProfileId = _companyData.Id,
++                ProcessingDate = sendingDate,
++            });
++
++            if (await _imsCommonUnitOfWork.SaveChangesAsync() <= 0)
++                return new ServiceResult<bool>(false, ErrorCodeType.CantAddToTransmissionQueue, "Email couldn't be added to TransmissionQueue");
++
++            return true;
++        }
++
++        private async Task<ServiceResult<bool>> SendImmediatelyAsync(string company, EmailDto email, SmtpSettingsDto smtpSettings)
++        {
++            ServiceResult<bool> result = SendEmail(email, smtpSettings);
++            EmailDeliveryResult delivery = result as EmailDeliveryResult;
++            bool partiallySent = delivery?.IsPartial == true;
++            if (!result.HasError || partiallySent)
++                await LogEmail(email, company, !partiallySent, delivery: delivery);
+@@ -73,2 +156,2 @@ namespace Nordigo.WebServices.Services
+-                if (result.HasError)
+-                    return result;
++            return result;
++        }
+@@ -76 +159,7 @@ namespace Nordigo.WebServices.Services
+-                await LogEmail(email, company, true);
++        private async Task<ServiceResult<bool>> SubmitRoutedEmailAsync(EmailInputDto input, EmailDto email, SmtpSettingsDto smtpSettings, FirmaConfig config)
++        {
++            ImsEmail submission = CreateEmailRecord(email);
++            using (TransactionScope transaction = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
++            {
++                if (!await AddSubmissionAsync(submission, input, config))
++                    return new ServiceResult<bool>(ErrorCodeType.BadRequest, "Pending email could not be recorded.");
+@@ -78 +167,2 @@ namespace Nordigo.WebServices.Services
+-                return result;
++                await _dynamicUnitOfWork.SaveChangesAsync();
++                transaction.Complete();
+@@ -80 +170,7 @@ namespace Nordigo.WebServices.Services
+-            else
++
++            ServiceResult<bool> result = SendEmail(email, smtpSettings);
++            if (!result.HasError || result is EmailDeliveryResult { IsPartial: true })
++                submission.IsSentDateTime = DateTime.Now;
++
++            submission.IsDelivered = !result.HasError;
++            if (result.HasError)
+@@ -82,2 +178,3 @@ namespace Nordigo.WebServices.Services
+-                var sendingDate = emailInput.SendingDate ?? DateTime.Now;
+-                var id = await LogEmail(email, company, sendingDate: sendingDate);
++                string error = string.IsNullOrWhiteSpace(result.ErrorMessage) ? result.ErrorCodeType.ToString() : result.ErrorMessage;
++                submission.ErrorMessage = error[..Math.Min(error.Length, 250)];
++            }
+@@ -85,3 +182,11 @@ namespace Nordigo.WebServices.Services
+-                //log in transmission.
+-                _companyData ??= _commonUnitOfWork.CompanyRepository.Read()
+-                    .FirstOrDefault(data => data.DbName == _tenantService.Tenant);
++            await _dynamicUnitOfWork.SaveChangesAsync();
++            return result;
++        }
++
++        private async Task<bool> AddSubmissionAsync(ImsEmail submission, EmailInputDto input, FirmaConfig config)
++        {
++            if (!input.SourceRoutingMessageId.HasValue && !input.RoutingRecipientId.HasValue)
++            {
++                _dynamicUnitOfWork.EmailRepository.Create(submission);
++                return true;
++            }
+@@ -89 +194,33 @@ namespace Nordigo.WebServices.Services
+-                _imsCommonUnitOfWork.TransmissionQueueRepository.Create(new Repositories.Domains.ImsCommon.Models.TransmissionQueue
++            if (input.UserId is not > 0)
++                return false;
++
++            EmailRoutingMessage message = new()
++            {
++                Direction = PENDING_MAIL_DIRECTION,
++                Email = submission,
++                MailAction = input.MailAction,
++                SourceRoutingMessageId = input.SourceRoutingMessageId
++            };
++            EmailRoutingMessageRelation sender = new()
++            {
++                Message = message,
++                AgentId = input.UserId.Value,
++                IsSender = true,
++                IsSeen = true
++            };
++
++            if (input.SourceRoutingMessageId is long sourceId)
++            {
++                EmailRoutingMessageRelation source = await AgentRelations(sender.AgentId)
++                    .Include(row => row.Message)
++                    .SingleOrDefaultAsync(row => row.EmailRoutingMessageId == sourceId
++                        && row.Message.ConversationId == row.ConversationId
++                        && row.Message.Email.IsSentDateTime != null
++                        && row.Message.Direction != PENDING_MAIL_DIRECTION
++                        && row.Message.Direction != FAILED_MAIL_DIRECTION);
++                if (source is null)
++                    return false;
++
++                message.TenantId = source.Message.TenantId;
++                message.MailboxId = source.Message.MailboxId;
++                if (input.MailAction != FORWARD_ACTION)
+@@ -91,6 +228,13 @@ namespace Nordigo.WebServices.Services
+-                    Data = id.ToString(),
+-                    TransmissionType = 2,
+-                    ImsVersion = 1,
+-                    ProfileId = _companyData.Id,
+-                    ProcessingDate = sendingDate,
+-                });
++                    message.ConversationId = source.ConversationId;
++                    sender.Folder = source.Folder;
++                }
++            }
++            else
++            {
++                if (config is null)
++                    return false;
++                message.TenantId = config.EmailRoutingTenantId.GetValueOrDefault();
++                message.MailboxId = config.EmailRoutingMailboxId.GetValueOrDefault();
++                if (message.TenantId == Guid.Empty || message.MailboxId == Guid.Empty)
++                    return false;
++            }
+@@ -98,2 +242,9 @@ namespace Nordigo.WebServices.Services
+-                if (await _imsCommonUnitOfWork.SaveChangesAsync() <= 0)
+-                    return new ServiceResult<bool>(false, ErrorCodeType.CantAddToTransmissionQueue, $"Email couldn't be added to TransmissionQueue");
++            if (!message.ConversationId.HasValue)
++            {
++                if (!input.RoutingRecipientId.HasValue)
++                {
++                    _dynamicUnitOfWork.EmailRoutingMessageRepository.Create(message);
++                    return true;
++                }
++                if (input.RoutingRecipientType is not ("customer" or "agent") || input.RoutingRecipientId <= 0)
++                    return false;
+@@ -101 +252,8 @@ namespace Nordigo.WebServices.Services
+-                return true;
++                sender.Conversation = new EmailConversation
++                {
++                    Id = Guid.NewGuid(),
++                    RecipientType = input.RoutingRecipientType,
++                    RecipientId = input.RoutingRecipientId.Value,
++                    Subject = input.Subject
++                };
++                message.ConversationId = sender.Conversation.Id;
+@@ -102,0 +261,4 @@ namespace Nordigo.WebServices.Services
++
++            sender.ConversationId = message.ConversationId.Value;
++            _dynamicUnitOfWork.EmailRoutingMessageRelationRepository.Create(sender);
++            return true;
+@@ -107 +269 @@ namespace Nordigo.WebServices.Services
+-            var failedEmails = new List<EmailBulkFailureDto>();
++            List<EmailBulkFailureDto> failedEmails = new List<EmailBulkFailureDto>();
+@@ -109 +271 @@ namespace Nordigo.WebServices.Services
+-            foreach(var emailInput in emailInputs)
++            foreach (EmailInputDto emailInput in emailInputs)
+@@ -124 +286 @@ namespace Nordigo.WebServices.Services
+-                var result = await HandleEmail(company, emailInput);
++                ServiceResult<bool> result = await HandleEmail(company, emailInput);
+@@ -143,2 +305 @@ namespace Nordigo.WebServices.Services
+-            if (string.IsNullOrWhiteSpace(company))
+-                throw new ArgumentException("company is required.", nameof(company));
++            ValidateCompany(company);
+@@ -148,2 +309 @@ namespace Nordigo.WebServices.Services
+-            DateTime now = DateTime.Now;
+-            var query = _dynamicUnitOfWork.EmailRepository.Read()
++            IQueryable<Repositories.Domains.IMS.Models.Email> query = _dynamicUnitOfWork.EmailRepository.Read()
+@@ -153 +313 @@ namespace Nordigo.WebServices.Services
+-            query = ApplyFilter(query, filter, now);
++            query = ApplyFilter(query, filter);
+@@ -156 +316 @@ namespace Nordigo.WebServices.Services
+-            var emails = await query
++            List<Repositories.Domains.IMS.Models.Email> emails = await query
+@@ -163,11 +323 @@ namespace Nordigo.WebServices.Services
+-            int totalPages = (int)Math.Ceiling(totalItems / (double)effectivePageSize);
+-            return new PaginatedResponseDto<EmailResponseDto>
+-            {
+-                CurrentPage = currentPage,
+-                PageSize = effectivePageSize,
+-                TotalPages = totalPages,
+-                TotalItems = totalItems,
+-                Items = _mapper.Map<List<EmailResponseDto>>(emails),
+-                HasPreviousPage = currentPage > 1,
+-                HasNextPage = currentPage < totalPages
+-            };
++            return CreatePage(_mapper.Map<List<EmailResponseDto>>(emails), totalItems, currentPage, effectivePageSize);
+@@ -176 +326 @@ namespace Nordigo.WebServices.Services
+-        private IQueryable<Repositories.Domains.IMS.Models.Email> ApplyFilter(IQueryable<Repositories.Domains.IMS.Models.Email> query, CommunicationFilterDto filter, DateTime now)
++        private static IQueryable<Repositories.Domains.IMS.Models.Email> ApplyFilter(IQueryable<Repositories.Domains.IMS.Models.Email> query, CommunicationFilterDto filter)
+@@ -178 +328,2 @@ namespace Nordigo.WebServices.Services
+-            if (filter == null) return query;
++            if (filter == null)
++                return query;
+@@ -185,0 +337 @@ namespace Nordigo.WebServices.Services
++
+@@ -188,2 +340 @@ namespace Nordigo.WebServices.Services
+-            if (string.IsNullOrWhiteSpace(company))
+-                throw new ArgumentException("company is required.", nameof(company));
++            ValidateCompany(company);
+@@ -197,0 +349,239 @@ namespace Nordigo.WebServices.Services
++        public async Task<PaginatedResponseDto<MailConversationSummaryResponseDto>> GetConversationsAsync(MailConversationFilterDto filter, CancellationToken cancellationToken = default)
++        {
++            ValidateMailboxQuery(filter);
++            IQueryable<EmailRoutingMessageRelation> relations = AgentRelations(filter.AgentId);
++            IQueryable<EmailRoutingMessageRelation> mailbox = RelatedMessages(MailboxRelations(filter, relations));
++            IQueryable<EmailRoutingMessage> messages = mailbox.Select(row => row.Message);
++            IQueryable<EmailConversation> conversations = _dynamicUnitOfWork.EmailConversationRepository.Read()
++                .AsNoTracking()
++                .Where(conversation => messages.Any(message => message.ConversationId == conversation.Id));
++
++            string search = filter.Search;
++            if (!string.IsNullOrWhiteSpace(search))
++            {
++                IQueryable<EmailRoutingMessage> matchingMessages = MatchingMessages(messages, search);
++                conversations = conversations.Where(conversation =>
++                    (conversation.Subject != null && conversation.Subject.Contains(search))
++                    || matchingMessages.Any(message => message.ConversationId == conversation.Id));
++            }
++
++            int totalItems = await conversations.CountAsync(cancellationToken);
++            bool sentOnly = filter.Folder == "Sent" || (filter.Folder is null && filter.SentOnly);
++            IQueryable<EmailRoutingMessageRelation> latestPerConversation =
++                from conversation in conversations
++                from row in mailbox.Where(item => item.ConversationId == conversation.Id)
++                    .OrderByDescending(item => item.Message.ReceivedAt ?? item.Message.CreatedAt)
++                    .ThenByDescending(item => item.EmailRoutingMessageId)
++                    .Take(1)
++                orderby row.Message.ReceivedAt ?? row.Message.CreatedAt descending, conversation.Id
++                select row;
++            List<EmailRoutingMessageRelation> pageRows = await latestPerConversation
++                .Skip((filter.Page - 1) * filter.PageSize)
++                .Take(filter.PageSize)
++                .ToListAsync(cancellationToken);
++            List<Guid> unreadConversations = new();
++            if (!sentOnly && (filter.Folder is null or "Inbox"))
++            {
++                List<Guid> conversationIds = pageRows.Select(row => row.ConversationId).ToList();
++                unreadConversations = await mailbox
++                    .Where(row => conversationIds.Contains(row.ConversationId) && !row.IsSeen)
++                    .Select(row => row.ConversationId).Distinct().ToListAsync(cancellationToken);
++            }
++            List<MailConversationSummaryResponseDto> summaries = pageRows.Select(row =>
++            {
++                EmailConversation conversation = row.Conversation;
++                RoutedEmailResponseDto latest = MapMessage(row);
++                string displayRole = row.IsSender ? EmailRoutingMessageMapper.TO_ROLE : EmailRoutingMessageMapper.SENDER_ROLE;
++                return new MailConversationSummaryResponseDto
++                {
++                    DisplayParticipant = latest.Participants.FirstOrDefault(person => person.Role == displayRole),
++                    DeliveryStatus = latest.DeliveryStatus,
++                    HasUnreadMessages = unreadConversations.Contains(conversation.Id),
++                    ConversationId = conversation.Id,
++                    Subject = conversation.Subject ?? latest.Email.Subject,
++                    Participants = string.Join("; ", new[] { row.IsSender ? null : latest.Email.MailFrom, latest.Email.MailTo, latest.Email.Cc }
++                        .Where(value => !string.IsNullOrWhiteSpace(value))
++                        .Distinct()),
++                    Preview = latest.Email.Body,
++                    LastActivityAt = latest.Timestamp
++                };
++            }).ToList();
++
++            return CreatePage(summaries, totalItems, filter.Page, filter.PageSize);
++        }
++
++        public async Task<MailConversationResponseDto> GetConversationAsync(Guid conversationId, MailConversationDetailQueryDto query, CancellationToken cancellationToken = default)
++        {
++            ValidateMailboxQuery(query);
++            IQueryable<EmailRoutingMessageRelation> relations = AgentRelations(query.AgentId)
++                .Where(relation => relation.ConversationId == conversationId);
++            if (query.SourceMessageId is long sourceMessageId)
++                relations = relations.Where(relation => relation.EmailRoutingMessageId == sourceMessageId);
++            else if (!await MailboxRelations(query, relations).AnyAsync(cancellationToken))
++                return null;
++
++            IQueryable<EmailRoutingMessageRelation> messages = RelatedMessages(relations);
++            int totalItems = await messages.CountAsync(cancellationToken);
++            if (totalItems == 0)
++                return null;
++
++            List<EmailRoutingMessageRelation> pageMessages = await messages
++                .OrderByDescending(row => row.Message.ReceivedAt ?? row.Message.CreatedAt)
++                .ThenByDescending(row => row.Message.Id)
++                .Skip((query.Page - 1) * query.PageSize)
++                .Take(query.PageSize)
++                .ToListAsync(cancellationToken);
++            List<RoutedEmailResponseDto> emails = pageMessages
++                .Select(MapMessage)
++                .DistinctBy(message => message.SubmissionMessageId ?? message.Id)
++                .ToList();
++
++            string subject = pageMessages.Count == 0
++                ? await messages.Select(row => row.Conversation.Subject).FirstOrDefaultAsync(cancellationToken)
++                : pageMessages[0].Conversation.Subject;
++
++            return new MailConversationResponseDto
++            {
++                ConversationId = conversationId,
++                Subject = subject ?? emails.FirstOrDefault()?.Email.Subject ?? string.Empty,
++                Messages = CreatePage(emails, totalItems, query.Page, query.PageSize)
++            };
++        }
++
++        private IQueryable<EmailRoutingMessage> MatchingMessages(IQueryable<EmailRoutingMessage> messages, string search)
++        {
++            IQueryable<MailSearchContent> content = SearchableMessageContent(messages);
++            IQueryable<int?> matchingEmails = _dynamicUnitOfWork.EmailRepository.Read()
++                .Where(email => email.Subject.Contains(search)
++                    || email.MailFrom.Contains(search)
++                    || email.MailTo.Contains(search)
++                    || (email.Cc != null && email.Cc.Contains(search)))
++                .Select(email => (int?)email.Id);
++            ExpressionStarter<MailSearchContent> matches = PredicateBuilder.New<MailSearchContent>(item =>
++                item.Subject.Contains(search)
++                || item.SenderName.Contains(search)
++                || item.SenderAddress.Contains(search)
++                || matchingEmails.Contains(item.Message.EmailId));
++
++            matches = matches.Or(MatchingRecipients(TO_PATH, search));
++            matches = matches.Or(MatchingRecipients(CC_PATH, search));
++
++            return content.Where(matches).Select(item => item.Message);
++        }
++
++        private static IQueryable<MailSearchContent> SearchableMessageContent(IQueryable<EmailRoutingMessage> messages)
++        {
++            return messages
++                .Select(message => new
++                {
++                    Message = message,
++                    Json = DynamicContext.IsJson(message.MessageJson) == ISJSON_VALID_RESULT
++                        ? message.MessageJson
++                        : EMPTY_JSON_OBJECT
++                })
++                .Select(content => new MailSearchContent
++                {
++                    Message = content.Message,
++                    Json = content.Json,
++                    Subject = DynamicContext.JsonValue(content.Json, SUBJECT_PATH) ?? string.Empty,
++                    SenderName = DynamicContext.JsonValue(content.Json, SENDER_NAME_PATH) ?? string.Empty,
++                    SenderAddress = DynamicContext.JsonValue(content.Json, SENDER_ADDRESS_PATH) ?? string.Empty
++                });
++        }
++
++        private static Expression<Func<MailSearchContent, bool>> MatchingRecipients(string recipientPath, string search)
++        {
++            return message => DynamicContext.JsonItems(message.Json, recipientPath)
++                .Select(recipient => recipient.Type == OPENJSON_OBJECT_TYPE
++                    ? recipient.Value
++                    : EMPTY_JSON_OBJECT)
++                .Select(json => new
++                {
++                    Name = DynamicContext.JsonValue(json, RECIPIENT_NAME_PATH) ?? string.Empty,
++                    Address = DynamicContext.JsonValue(json, RECIPIENT_ADDRESS_PATH) ?? string.Empty
++                })
++                .Any(recipient => recipient.Name.Contains(search) || recipient.Address.Contains(search));
++        }
++
++        private IQueryable<EmailRoutingMessageRelation> AgentRelations(long agentId)
++        {
++            return _dynamicUnitOfWork.EmailRoutingMessageRelationRepository.Read(string.Empty).AsNoTracking()
++                .Where(relation => relation.AgentId == agentId && _dynamicUnitOfWork.AgentRepository.Read(string.Empty)
++                    .Any(agent => agent.ID == relation.AgentId && agent.Aktiv == true));
++        }
++
++        private static IQueryable<EmailRoutingMessageRelation> RelatedMessages(IQueryable<EmailRoutingMessageRelation> relations)
++        {
++            return relations
++                .Include(row => row.Conversation)
++                .Include(row => row.Message).ThenInclude(message => message.Email)
++                .Where(row => row.Message.ConversationId == row.ConversationId && row.Message.Email != null
++                    && (row.Message.Email.IsSentDateTime != null || row.IsSender));
++        }
++
++        private static IQueryable<EmailRoutingMessageRelation> MailboxRelations(MailConversationQueryDto query, IQueryable<EmailRoutingMessageRelation> relations)
++        {
++            if (query.Folder is null)
++                return query.SentOnly ? relations.Where(relation => relation.IsSender) : relations.Where(relation => relation.IsInbox);
++
++            if (query.Folder == "Inbox")
++                return relations.Where(relation => relation.Folder == query.Folder || (relation.IsInbox && relation.Folder == null));
++            if (query.Folder == "Sent")
++                return relations.Where(relation => relation.IsSender && relation.Folder == null);
++            return relations.Where(relation => relation.Folder == query.Folder);
++        }
++
++        private static RoutedEmailResponseDto MapMessage(EmailRoutingMessageRelation relation)
++        {
++            EmailRoutingMessage message = relation.Message;
++            ImsEmail delivery = message.Email;
++            RoutedEmailResponseDto response = EmailRoutingMessageMapper.Map(message.MessageJson, delivery);
++            response.Id = message.Id;
++            response.DeliveryStatus = relation.IsSender ? DeliveryStatus(message, delivery) : null;
++            response.CanForward = delivery.IsSentDateTime.HasValue && message.Direction is not (PENDING_MAIL_DIRECTION or FAILED_MAIL_DIRECTION);
++            response.CanReply = response.CanForward && IsMessageId(message.InternetMessageId);
++            response.Timestamp = DateTime.SpecifyKind(message.ReceivedAt ?? message.CreatedAt, DateTimeKind.Utc);
++            response.CanMarkUnread = relation.IsRecipient && !relation.IsSender;
++            response.IsUnread = response.CanMarkUnread && !relation.IsSeen;
++            EmailRoutingMessageMapper.SetReplyParticipants(response, relation.IsSender, relation.Conversation.RecipientType, relation.Conversation.RecipientId);
++            return response;
++        }
++
++        private static string DeliveryStatus(EmailRoutingMessage message, ImsEmail email)
++        {
++            if (!string.IsNullOrWhiteSpace(email.ErrorMessage) || message.Direction == FAILED_MAIL_DIRECTION)
++                return "Failed";
++            if (!email.IsSentDateTime.HasValue && email.SendDateTime > DateTime.Now)
++                return "Scheduled";
++            if (message.Direction == PENDING_MAIL_DIRECTION || !email.IsSentDateTime.HasValue)
++                return "Pending";
++            return "Sent";
++        }
++
++        private static PaginatedResponseDto<T> CreatePage<T>(List<T> items, int totalItems, int page, int pageSize)
++        {
++            int totalPages = (int)Math.Ceiling(totalItems / (double)pageSize);
++            return new PaginatedResponseDto<T>
++            {
++                Items = items,
++                TotalItems = totalItems,
++                CurrentPage = page,
++                PageSize = pageSize,
++                TotalPages = totalPages,
++                HasPreviousPage = page > 1,
++                HasNextPage = page < totalPages
++            };
++        }
++
++        private static void ValidateMailboxQuery(MailConversationQueryDto query)
++        {
++            ArgumentNullException.ThrowIfNull(query);
++            ValidateCompany(query.Company);
++            if (query.AgentId <= 0
++                || query.Page < 1
++                || query.PageSize < 1
++                || query.PageSize > MailConversationQueryDto.MAX_PAGE_SIZE
++                || query.Page > int.MaxValue / query.PageSize)
++                throw new ArgumentException("Invalid mailbox owner or pagination.");
++        }
++
+@@ -200 +590 @@ namespace Nordigo.WebServices.Services
+-            var isWhiteListed = _appSettings.SmtpProvider.WhiteList.Any(a => a.AppId == id);
++            bool isWhiteListed = _appSettings.SmtpProvider.WhiteList.Any(a => a.AppId == id);
+@@ -205 +595 @@ namespace Nordigo.WebServices.Services
+-        private async Task<int> LogEmail(EmailDto email, string company, bool isDelivered = false, DateTime? sendingDate = null)
++        private ImsEmail CreateEmailRecord(EmailDto email, bool isDelivered = false, DateTime? sendingDate = null, EmailDeliveryResult delivery = null)
+@@ -207,2 +597,17 @@ namespace Nordigo.WebServices.Services
+-            var now = DateTime.Now;
+-            var sendDateTime = sendingDate ?? now;
++            DateTime now = DateTime.Now;
++            ImsEmail record = _mapper.Map<ImsEmail>(email);
++            record.Created = now;
++            record.SendDateTime = sendingDate ?? now;
++            record.IsSentDateTime = isDelivered || delivery?.IsPartial == true ? now : null;
++            record.IsDelivered = isDelivered;
++            record.ErrorMessage = delivery?.ErrorMessage;
++            record.IsBodyHtml = true;
++            record.AttachmentName = email.Attachments?.Count > 0
++                ? string.Join(";", email.Attachments.Select(attachment => attachment.Name))
++                : null;
++            record.AttachmentPath = email.Attachments?.Count > 0
++                ? string.Join(";", email.Attachments.Select(attachment => Path.GetDirectoryName(attachment.Path)))
++                : null;
++
++            return record;
++        }
+@@ -209,0 +615,3 @@ namespace Nordigo.WebServices.Services
++        private async Task<int> LogEmail(EmailDto email, string company, bool isDelivered = false, DateTime? sendingDate = null, EmailDeliveryResult delivery = null)
++        {
++            ImsEmail record = CreateEmailRecord(email, isDelivered, sendingDate, delivery);
+@@ -212,19 +620,2 @@ namespace Nordigo.WebServices.Services
+-                var commonEmail = _mapper.Map<Repositories.Domains.Common.Models.Email>(email);
+-
+-                commonEmail.Created = now;
+-                commonEmail.SendDateTime = sendDateTime;
+-                commonEmail.IsSentDateTime = isDelivered ? now : null;
+-                commonEmail.IsDelivered = isDelivered;
+-                commonEmail.CustomerId = email.CustomerId;
+-                commonEmail.SystemRef = email.SystemRef;
+-                commonEmail.UserId = email.UserId;
+-                commonEmail.IsBodyHtml = true;
+-                commonEmail.Priority = EmailPriorityMapper.ToQueuePriority(email.Priority);
+-                commonEmail.AttachmentName = email.Attachments != null && email.Attachments.Count > 0
+-                    ? string.Join(";", email.Attachments.Select(a => a.Name))
+-                    : null;
+-
+-                commonEmail.AttachmentPath = email.Attachments != null && email.Attachments.Count > 0
+-                    ? string.Join(";", email.Attachments.Select(a => Path.GetDirectoryName(a.Path)))
+-                    : null;
+-
++                Repositories.Domains.Common.Models.Email commonEmail =
++                    _mapper.Map<Repositories.Domains.Common.Models.Email>(record);
+@@ -236,22 +627 @@ namespace Nordigo.WebServices.Services
+-            var emailIdentity = _mapper.Map<Repositories.Domains.IMS.Models.Email>(email);
+-
+-            emailIdentity.Created = now;
+-            emailIdentity.SendDateTime = sendDateTime;
+-            emailIdentity.IsSentDateTime = isDelivered ? now : null;
+-            emailIdentity.IsDelivered = isDelivered;
+-            emailIdentity.CustomerId = email.CustomerId;
+-            emailIdentity.SystemRef = email.SystemRef;
+-            emailIdentity.UserId = email.UserId;
+-            emailIdentity.IsBodyHtml = true;
+-            emailIdentity.AttachmentName = email.Attachments != null && email.Attachments.Count > 0
+-                ? string.Join(";", email.Attachments.Select(a => a.Name))
+-                : null;
+-
+-            emailIdentity.AttachmentPath = email.Attachments != null && email.Attachments.Count > 0
+-                    ? string.Join(";", email.Attachments.Select(a => Path.GetDirectoryName(a.Path)))
+-                    : null;
+-
+-            emailIdentity.Priority = EmailPriorityMapper.ToQueuePriority(email.Priority);
+-
+-            _dynamicUnitOfWork.EmailRepository.Create(emailIdentity);
+-
++            _dynamicUnitOfWork.EmailRepository.Create(record);
+@@ -258,0 +629,8 @@ namespace Nordigo.WebServices.Services
++            return record.Id;
++        }
++
++        private static void ValidateCompany(string company)
++        {
++            if (string.IsNullOrWhiteSpace(company))
++                throw new ArgumentException("company is required.", nameof(company));
++        }
+@@ -260 +638,4 @@ namespace Nordigo.WebServices.Services
+-            return emailIdentity.Id;
++        private static bool IsMessageId(string value)
++        {
++            return !string.IsNullOrWhiteSpace(value)
++                && Regex.IsMatch(value, MESSAGE_ID_PATTERN, RegexOptions.None, TimeSpan.FromSeconds(1));
+@@ -275,0 +657,2 @@ namespace Nordigo.WebServices.Services
++        {
++            try
+@@ -277,8 +660 @@ namespace Nordigo.WebServices.Services
+-                try
+-                {
+-                    return new MailAddress(email);
+-                }
+-                catch
+-                {
+-                    return null;
+-                }
++                return new MailAddress(email);
+@@ -286,2 +662 @@ namespace Nordigo.WebServices.Services
+-
+-            private ServiceResult<bool> ValidateEmailRecipients(EmailDto email)
++            catch
+@@ -289,28 +664,3 @@ namespace Nordigo.WebServices.Services
+-                var mailFrom = SplitMailAddresses(email.From);
+-                var invalidMailFrom = mailFrom.Where(mail => ConvertToMail(mail) == null).ToList();
+-
+-                if (mailFrom.Count != 1 || invalidMailFrom.Any())
+-                    return new ServiceResult<bool>(ErrorCodeType.InvalidMailFrom, $"Invalid From address: {string.Join(";", invalidMailFrom.Any() ? invalidMailFrom : mailFrom)}");
+-
+-                var mailTo = SplitMailAddresses(email.To);
+-                var invalidMailTo = mailTo.Where(mail => ConvertToMail(mail) == null).ToList();
+-
+-                if (mailTo.Count < 1 || invalidMailTo.Any())
+-                    return new ServiceResult<bool>(ErrorCodeType.InvalidMailTo, $"Invalid To address: {string.Join(";", invalidMailTo)}");
+-
+-                var mailCc = SplitMailAddresses(email.Cc);
+-                var invalidMailCc = mailCc.Where(mail => ConvertToMail(mail) == null).ToList();
+-
+-                if (invalidMailCc.Any())
+-                    return new ServiceResult<bool>(ErrorCodeType.InvalidMailCc, $"Invalid Cc address: {string.Join(";", invalidMailCc)}");
+-
+-                var mailBcc = SplitMailAddresses(email.Bcc);
+-                var invalidMailBcc = mailBcc.Where(mail => ConvertToMail(mail) == null).ToList();
+-
+-                if (invalidMailBcc.Any())
+-                    return new ServiceResult<bool>(ErrorCodeType.InvalidMailBcc, $"Invalid Bcc address: {string.Join(";", invalidMailBcc)}");
+-
+-                email.From = string.Join(";", mailFrom);
+-                email.To = string.Join(";", mailTo);
+-                email.Cc = mailCc.Any() ? string.Join(";", mailCc) : null;
+-                email.Bcc = mailBcc.Any() ? string.Join(";", mailBcc) : null;
++                return null;
++            }
++        }
+@@ -318 +668,6 @@ namespace Nordigo.WebServices.Services
+-                return true;
++        private ServiceResult<bool> ValidateEmailRecipients(EmailDto email)
++        {
++            foreach (string value in new[] { email.InternetMessageId, email.InReplyTo })
++            {
++                if (!string.IsNullOrEmpty(value) && !IsMessageId(value))
++                    return new ServiceResult<bool>(ErrorCodeType.BadRequest, "Invalid message identity.");
+@@ -319,0 +675,41 @@ namespace Nordigo.WebServices.Services
++            if (!string.IsNullOrEmpty(email.ReferencesHeader)
++                && (!email.ReferencesHeader.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(IsMessageId)
++                    || email.ReferencesHeader.Contains('\r')
++                    || email.ReferencesHeader.Contains('\n')))
++                return new ServiceResult<bool>(ErrorCodeType.BadRequest, "Invalid message references.");
++            if (!string.IsNullOrEmpty(email.ReplyToAddress)
++                && (ConvertToMail(email.ReplyToAddress) is null
++                    || email.ReplyToAddress.Contains('\r')
++                    || email.ReplyToAddress.Contains('\n')))
++                return new ServiceResult<bool>(ErrorCodeType.BadRequest, "Invalid reply address.");
++            List<string> mailFrom = SplitMailAddresses(email.From);
++            List<string> invalidMailFrom = mailFrom.Where(mail => ConvertToMail(mail) == null).ToList();
++
++            if (mailFrom.Count != 1 || invalidMailFrom.Any())
++                return new ServiceResult<bool>(ErrorCodeType.InvalidMailFrom, $"Invalid From address: {string.Join(";", invalidMailFrom.Any() ? invalidMailFrom : mailFrom)}");
++
++            List<string> mailTo = SplitMailAddresses(email.To);
++            List<string> invalidMailTo = mailTo.Where(mail => ConvertToMail(mail) == null).ToList();
++
++            if (mailTo.Count < 1 || invalidMailTo.Any())
++                return new ServiceResult<bool>(ErrorCodeType.InvalidMailTo, $"Invalid To address: {string.Join(";", invalidMailTo)}");
++
++            List<string> mailCc = SplitMailAddresses(email.Cc);
++            List<string> invalidMailCc = mailCc.Where(mail => ConvertToMail(mail) == null).ToList();
++
++            if (invalidMailCc.Any())
++                return new ServiceResult<bool>(ErrorCodeType.InvalidMailCc, $"Invalid Cc address: {string.Join(";", invalidMailCc)}");
++
++            List<string> mailBcc = SplitMailAddresses(email.Bcc);
++            List<string> invalidMailBcc = mailBcc.Where(mail => ConvertToMail(mail) == null).ToList();
++
++            if (invalidMailBcc.Any())
++                return new ServiceResult<bool>(ErrorCodeType.InvalidMailBcc, $"Invalid Bcc address: {string.Join(";", invalidMailBcc)}");
++
++            email.From = string.Join(";", mailFrom);
++            email.To = string.Join(";", mailTo);
++            email.Cc = mailCc.Any() ? string.Join(";", mailCc) : null;
++            email.Bcc = mailBcc.Any() ? string.Join(";", mailBcc) : null;
++
++            return true;
++        }
+@@ -321 +717,3 @@ namespace Nordigo.WebServices.Services
+-            private ServiceResult<bool> SendEmail(EmailDto email, SmtpSettingsDto smtpSettings)
++        private ServiceResult<bool> SendEmail(EmailDto email, SmtpSettingsDto smtpSettings)
++        {
++            using (SmtpClient client = new SmtpClient(smtpSettings.Host, smtpSettings.Port.Value))
+@@ -323 +721,14 @@ namespace Nordigo.WebServices.Services
+-                using (SmtpClient client = new SmtpClient(smtpSettings.Host, smtpSettings.Port.Value))
++                client.EnableSsl = true;
++                client.Credentials = new NetworkCredential(smtpSettings.User, smtpSettings.Password);
++
++                using MailMessage mailMessage = new MailMessage();
++                if (!string.IsNullOrEmpty(email.InternetMessageId))
++                    mailMessage.Headers.Add(MESSAGE_ID_HEADER, email.InternetMessageId);
++                if (!string.IsNullOrEmpty(email.InReplyTo))
++                    mailMessage.Headers.Add(IN_REPLY_TO_HEADER, email.InReplyTo);
++                if (!string.IsNullOrEmpty(email.ReferencesHeader))
++                    mailMessage.Headers.Add(REFERENCES_HEADER, email.ReferencesHeader);
++                if (!string.IsNullOrEmpty(email.ReplyToAddress))
++                    mailMessage.ReplyToList.Add(email.ReplyToAddress);
++
++                if (string.IsNullOrWhiteSpace(email.From))
+@@ -325,17 +736,2 @@ namespace Nordigo.WebServices.Services
+-                    client.EnableSsl = true;
+-                    client.Credentials = new System.Net.NetworkCredential(smtpSettings.User, smtpSettings.Password);
+-
+-                    MailMessage mailMessage = new MailMessage();
+-
+-                    if (string.IsNullOrWhiteSpace(email.From))
+-                    {
+-                        email.From = smtpSettings.User;
+-                    }
+-
+-                    mailMessage.From = ConvertToMail(email.From);
+-                    AddMailAddresses(mailMessage.To, email.To);
+-                    AddMailAddresses(mailMessage.CC, email.Cc);
+-                    AddMailAddresses(mailMessage.Bcc, email.Bcc);
+-                    mailMessage.Subject = email.Subject;
+-                    mailMessage.Priority = EmailPriorityMapper.ToSmtpPriority(email.Priority);
+-                    mailMessage.IsBodyHtml = true;
++                    email.From = smtpSettings.User;
++                }
+@@ -343,2 +739,7 @@ namespace Nordigo.WebServices.Services
+-                    if (BodyHasBase64Image(email.Body))
+-                        HandleBodyWithBase64Image(email, mailMessage);
++                mailMessage.From = ConvertToMail(email.From);
++                AddMailAddresses(mailMessage.To, email.To);
++                AddMailAddresses(mailMessage.CC, email.Cc);
++                AddMailAddresses(mailMessage.Bcc, email.Bcc);
++                mailMessage.Subject = email.Subject;
++                mailMessage.Priority = EmailPriorityMapper.ToSmtpPriority(email.Priority);
++                mailMessage.IsBodyHtml = true;
+@@ -346 +747,2 @@ namespace Nordigo.WebServices.Services
+-                    mailMessage.Body = email.Body;
++                if (BodyHasBase64Image(email.Body))
++                    HandleBodyWithBase64Image(email, mailMessage);
+@@ -348 +750 @@ namespace Nordigo.WebServices.Services
+-                    List<MemoryStream> memoryStreams = new List<MemoryStream>();
++                mailMessage.Body = email.Body;
+@@ -350,10 +752 @@ namespace Nordigo.WebServices.Services
+-                    if (email.Attachments != null && email.Attachments.Any())
+-                    {
+-                        foreach (var attachment in email.Attachments)
+-                        {
+-                            var memoryStream = new MemoryStream(attachment.File);
+-                            var emailAttachment = new Attachment(memoryStream, attachment.Name, attachment.MediaType);
+-                            mailMessage.Attachments.Add(emailAttachment);
+-                            memoryStreams.Add(memoryStream);
+-                        }
+-                    }
++                List<MemoryStream> memoryStreams = new List<MemoryStream>();
+@@ -361,18 +754,3 @@ namespace Nordigo.WebServices.Services
+-                    try
+-                    {
+-                        client.Send(mailMessage);
+-                    }
+-                    catch (SmtpFailedRecipientException ex)
+-                    {
+-                        return new ServiceResult<bool>(ErrorCodeType.SmtpMailboxUnavailable,
+-                            "Email delivery failed. Please check the recipient's email address and try again later.");
+-                    }
+-                    catch (SmtpException ex)
+-                    {
+-                        return new ServiceResult<bool>(ErrorCodeType.SmtpSyntax);
+-                    }
+-                    catch (Exception ex)
+-                    {
+-                        return new ServiceResult<bool>(ErrorCodeType.BadRequest);
+-                    }
+-                    finally
++                if (email.Attachments != null && email.Attachments.Any())
++                {
++                    foreach (EmailAttachmentDto attachment in email.Attachments)
+@@ -380,4 +758,4 @@ namespace Nordigo.WebServices.Services
+-                        foreach (var ms in memoryStreams)
+-                        {
+-                            ms.Dispose();
+-                        }
++                        MemoryStream memoryStream = new MemoryStream(attachment.File);
++                        Attachment emailAttachment = new Attachment(memoryStream, attachment.Name, attachment.MediaType);
++                        mailMessage.Attachments.Add(emailAttachment);
++                        memoryStreams.Add(memoryStream);
+@@ -387,6 +765 @@ namespace Nordigo.WebServices.Services
+-                return true;
+-            }
+-
+-            private void AddMailAddresses(MailAddressCollection addressCollection, string emails)
+-            {
+-                foreach (var email in SplitMailAddresses(emails))
++                try
+@@ -394 +767 @@ namespace Nordigo.WebServices.Services
+-                    addressCollection.Add(ConvertToMail(email));
++                    client.Send(mailMessage);
+@@ -396,9 +769 @@ namespace Nordigo.WebServices.Services
+-            }
+-
+-            private void HandleBodyWithBase64Image(EmailDto email, MailMessage mailMessage)
+-            {
+-                const string CID_VALUE = "cid:";
+-
+-                var matches = Regex.Matches(email.Body, BASE64_IMAGE_REGEX);
+-
+-                foreach (Match match in matches)
++                catch (SmtpFailedRecipientException ex)
+@@ -406,15 +771,35 @@ namespace Nordigo.WebServices.Services
+-                    string contentId = Guid.NewGuid().ToString();
+-
+-                    email.Body = email.Body.Replace(match.Groups[0].Value, CID_VALUE + contentId);
+-
+-                    byte[] imageData = Convert.FromBase64String(match.Groups[3].Value);
+-
+-                    string imageType = match.Groups[2].Value;
+-
+-                    LinkedResource linkedResource = new LinkedResource(new MemoryStream(imageData), imageType);
+-                    linkedResource.ContentId = contentId;
+-                    linkedResource.TransferEncoding = TransferEncoding.Base64;
+-
+-                    AlternateView htmlView = AlternateView.CreateAlternateViewFromString(System.Net.WebUtility.HtmlDecode(email.Body), null, "text/html");
+-                    htmlView.LinkedResources.Add(linkedResource);
+-                    mailMessage.AlternateViews.Add(htmlView);
++                    List<SmtpFailedRecipientException> failures = (ex is SmtpFailedRecipientsException multiple
++                        ? multiple.InnerExceptions
++                        : new[] { ex }).ToList();
++                    List<string> failedRecipients = failures
++                        .Select(failure => ConvertToMail(failure.FailedRecipient)?.Address ?? failure.FailedRecipient.Trim().Trim('<', '>'))
++                        .Distinct(StringComparer.OrdinalIgnoreCase)
++                        .ToList();
++                    int recipientCount = mailMessage.To.Count + mailMessage.CC.Count + mailMessage.Bcc.Count;
++                    bool isPartial = failures.Count > 0 && failures.Count < recipientCount;
++                    return new EmailDeliveryResult(failedRecipients, isPartial);
++                }
++                catch (SmtpException exception)
++                {
++                    _logger?.LogError(exception, "SMTP submission failed for {SystemRef} with status {SmtpStatus}.", email.SystemRef, exception.StatusCode);
++                    string detail = $"SMTP delivery failed ({exception.StatusCode}).";
++                    if (exception.StatusCode != SmtpStatusCode.GeneralFailure)
++                        detail = $"The SMTP relay returned {(int)exception.StatusCode} ({exception.StatusCode}).";
++                    else if (exception.InnerException is not null)
++                        detail = $"SMTP delivery failed ({exception.InnerException.GetType().Name}).";
++
++                    Match enhancedStatus = Regex.Match(exception.Message, @"\b[245]\.\d{1,3}\.\d{1,3}\b", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
++                    if (enhancedStatus.Success)
++                        detail += $" Enhanced SMTP status {enhancedStatus.Value}.";
++                    return new ServiceResult<bool>(ErrorCodeType.SmtpSyntax, detail);
++                }
++                catch (Exception)
++                {
++                    return new ServiceResult<bool>(ErrorCodeType.BadRequest);
++                }
++                finally
++                {
++                    foreach (MemoryStream memoryStream in memoryStreams)
++                    {
++                        memoryStream.Dispose();
++                    }
+@@ -424 +809,6 @@ namespace Nordigo.WebServices.Services
+-            private bool BodyHasBase64Image(string body)
++            return true;
++        }
++
++        private void AddMailAddresses(MailAddressCollection addressCollection, string emails)
++        {
++            foreach (string email in SplitMailAddresses(emails))
+@@ -426,2 +816 @@ namespace Nordigo.WebServices.Services
+-                var matches = Regex.Matches(body, BASE64_IMAGE_REGEX);
+-                return matches.Any();
++                addressCollection.Add(ConvertToMail(email));
+@@ -428,0 +818 @@ namespace Nordigo.WebServices.Services
++        }
+@@ -430,3 +820,3 @@ namespace Nordigo.WebServices.Services
+-            private SmtpSettingsDto GetSmtpSettings(string company = null)
+-            {
+-                SmtpSettingsDto smtpSettings = null;
++        private void HandleBodyWithBase64Image(EmailDto email, MailMessage mailMessage)
++        {
++            const string CID_VALUE = "cid:";
+@@ -434,2 +824 @@ namespace Nordigo.WebServices.Services
+-                if (company != null)
+-                    smtpSettings = GetCompanySmtpSettings();
++            MatchCollection matches = Regex.Matches(email.Body, BASE64_IMAGE_REGEX);
+@@ -437,2 +826,3 @@ namespace Nordigo.WebServices.Services
+-                if (smtpSettings == null)
+-                    smtpSettings = GetCommonSmtpSettings();
++            foreach (Match match in matches)
++            {
++                string contentId = Guid.NewGuid().ToString();
+@@ -440,2 +830 @@ namespace Nordigo.WebServices.Services
+-                return smtpSettings;
+-            }
++                email.Body = email.Body.Replace(match.Groups[0].Value, CID_VALUE + contentId);
+@@ -443,4 +832 @@ namespace Nordigo.WebServices.Services
+-            private SmtpSettingsDto GetCommonSmtpSettings()
+-            {
+-                var smtpQuery = _commonUnitOfWork.MiscRepository.Read()
+-                         .FirstOrDefault();
++                byte[] imageData = Convert.FromBase64String(match.Groups[3].Value);
+@@ -448,2 +834 @@ namespace Nordigo.WebServices.Services
+-                if (smtpQuery == null)
+-                    return null;
++                string imageType = match.Groups[2].Value;
+@@ -451 +836,3 @@ namespace Nordigo.WebServices.Services
+-                var smtpSettings = _mapper.Map<SmtpSettingsDto>(smtpQuery);
++                LinkedResource linkedResource = new LinkedResource(new MemoryStream(imageData), imageType);
++                linkedResource.ContentId = contentId;
++                linkedResource.TransferEncoding = TransferEncoding.Base64;
+@@ -453 +840,3 @@ namespace Nordigo.WebServices.Services
+-                return smtpSettings;
++                AlternateView htmlView = AlternateView.CreateAlternateViewFromString(WebUtility.HtmlDecode(email.Body), null, "text/html");
++                htmlView.LinkedResources.Add(linkedResource);
++                mailMessage.AlternateViews.Add(htmlView);
+@@ -454,0 +844 @@ namespace Nordigo.WebServices.Services
++        }
+@@ -456,4 +846,5 @@ namespace Nordigo.WebServices.Services
+-            private SmtpSettingsDto GetCompanySmtpSettings()
+-            {
+-                var companyConfigQuery = _dynamicUnitOfWork.CompanyConfigRepository.Read()
+-                                .FirstOrDefault();
++        private bool BodyHasBase64Image(string body)
++        {
++            MatchCollection matches = Regex.Matches(body, BASE64_IMAGE_REGEX);
++            return matches.Any();
++        }
+@@ -461,2 +852,4 @@ namespace Nordigo.WebServices.Services
+-                if (companyConfigQuery == null || companyConfigQuery.SmtpServer == null || companyConfigQuery.SmtpPort == null || companyConfigQuery.SmtpPassword == null)
+-                    return null;
++        private async Task<SmtpSettingsDto> GetSmtpSettingsAsync(FirmaConfig config)
++        {
++            if (config?.SmtpServer != null && config.SmtpPort != null && config.SmtpPassword != null)
++                return _mapper.Map<SmtpSettingsDto>(config);
+@@ -464 +857,3 @@ namespace Nordigo.WebServices.Services
+-                var smtpSettings = _mapper.Map<SmtpSettingsDto>(companyConfigQuery);
++            Misc common = await _commonUnitOfWork.MiscRepository.Read().FirstOrDefaultAsync();
++            return common is null ? null : _mapper.Map<SmtpSettingsDto>(common);
++        }
+@@ -466,2 +861,7 @@ namespace Nordigo.WebServices.Services
+-                return smtpSettings;
+-            }
++        private sealed class MailSearchContent
++        {
++            public EmailRoutingMessage Message { get; set; }
++            public string Json { get; set; }
++            public string Subject { get; set; }
++            public string SenderName { get; set; }
++            public string SenderAddress { get; set; }
+@@ -468,0 +869 @@ namespace Nordigo.WebServices.Services
++
+@@ -469,0 +871 @@ namespace Nordigo.WebServices.Services
++}
+diff --git a/Nordigo.WebServices.Services/Mappings/MappingProfile.cs b/Nordigo.WebServices.Services/Mappings/MappingProfile.cs
+index 7af5b687..b31805fb 100644
+--- a/Nordigo.WebServices.Services/Mappings/MappingProfile.cs
++++ b/Nordigo.WebServices.Services/Mappings/MappingProfile.cs
+@@ -818,0 +819 @@ namespace Nordigo.WebServices.Services.Mappings
++            CreateMap<Repositories.Domains.IMS.Models.Email, Repositories.Domains.Common.Models.Email>();

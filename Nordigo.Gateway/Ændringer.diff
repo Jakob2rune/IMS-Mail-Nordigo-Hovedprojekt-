@@ -1,0 +1,16 @@
+diff --git a/Nordigo.Gateway/Middleware/JwtTokenMiddleware.cs b/Nordigo.Gateway/Middleware/JwtTokenMiddleware.cs
+index 9bd65cf..202bc11 100644
+--- a/Nordigo.Gateway/Middleware/JwtTokenMiddleware.cs
++++ b/Nordigo.Gateway/Middleware/JwtTokenMiddleware.cs
+@@ -23 +23,2 @@ namespace Nordigo.Gateway.Middleware
+-            if (context.Request.Path.StartsWithSegments("/Webservice/PensionInfo"))
++            if (context.Request.Path.StartsWithSegments("/Webservice/PensionInfo") ||
++                context.Request.Path.Equals("/api/graph/mail-notifications", StringComparison.OrdinalIgnoreCase))
+diff --git a/Nordigo.Gateway/Program.cs b/Nordigo.Gateway/Program.cs
+index c3812ea..924ab2b 100644
+--- a/Nordigo.Gateway/Program.cs
++++ b/Nordigo.Gateway/Program.cs
+@@ -175,0 +176 @@ c.OperationFilter<GatewayApiKeyOperationFilter>();
++c.OperationFilter<GraphMailNotificationOperationFilter>();
+@@ -206,0 +208 @@ SmsDeliveryReportEndpoints.MapSmsDeliveryReports(app);
++GraphMailNotificationEndpoints.MapGraphMailNotifications(app);
